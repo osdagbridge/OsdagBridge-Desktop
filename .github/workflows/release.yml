@@ -14,7 +14,7 @@ on:
       core_ref:
         description: "OsdagBridge-Core branch or tag to build"
         required: false
-        default: "opensees"
+        default: "installer/opensees"
         type: string
       setu_ref:
         description: "Setu branch or tag to bundle"
@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.core_repo || format('{0}/OsdagBridge-Core', github.repository_owner) }}
-          ref: ${{ inputs.core_ref || 'opensees' }}
+          ref: ${{ inputs.core_ref || 'installer/opensees' }}
           path: core-repo
 
       # Miniforge ships a recent conda with the libmamba solver and conda-forge
