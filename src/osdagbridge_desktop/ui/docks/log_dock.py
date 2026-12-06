@@ -70,7 +70,7 @@ class LogDock(QWidget):
 
     def append_log(self, message, log_level="info"):
         """Append a message to the log display with specified color."""
-        if log_level == "setu":  # the progress window's status, not a log line
+        if log_level == "analyzer":  # the progress window's status, not a log line
             return
         if log_level == "progress":
             try:

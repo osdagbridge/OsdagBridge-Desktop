@@ -171,30 +171,30 @@ class AnalysisProgressDialog(QDialog):
         """)
         card_layout.addWidget(self._progress)
 
-        # setu analysis: every stage with its time, the running one's count and bar, and the time left (filled by "setu" messages)
-        self._setu_box = QWidget()
-        self._setu_box.setStyleSheet("background: transparent; border: none;")
-        setu_layout = QVBoxLayout(self._setu_box)
-        setu_layout.setContentsMargins(0, 6, 0, 0)
-        setu_layout.setSpacing(4)
-        self._setu_stages = QLabel()
-        self._setu_stages.setTextFormat(Qt.TextFormat.RichText)
-        self._setu_stages.setStyleSheet(f"color: {fg}; font-size: 11px; border: none; background: transparent;")
-        setu_layout.addWidget(self._setu_stages)
-        self._setu_count = QLabel()
-        self._setu_count.setStyleSheet(f"color: {fg}; font-size: 11px; font-weight: 600; border: none; background: transparent;")
-        setu_layout.addWidget(self._setu_count)
-        self._setu_bar = QProgressBar()
-        self._setu_bar.setFixedHeight(4)
-        self._setu_bar.setTextVisible(False)
-        self._setu_bar.setStyleSheet(self._progress.styleSheet())
-        setu_layout.addWidget(self._setu_bar)
-        self._setu_time = QLabel()
-        self._setu_time.setStyleSheet(f"color: {sub_fg}; font-size: 11px; border: none; background: transparent;")
-        setu_layout.addWidget(self._setu_time)
-        self._setu_box.hide()
+        # OpenSees Analyzer run: every stage with its time, the running one's count and bar, and the time left (filled by "analyzer" messages)
+        self._analyzer_box = QWidget()
+        self._analyzer_box.setStyleSheet("background: transparent; border: none;")
+        analyzer_layout = QVBoxLayout(self._analyzer_box)
+        analyzer_layout.setContentsMargins(0, 6, 0, 0)
+        analyzer_layout.setSpacing(4)
+        self._analyzer_stages = QLabel()
+        self._analyzer_stages.setTextFormat(Qt.TextFormat.RichText)
+        self._analyzer_stages.setStyleSheet(f"color: {fg}; font-size: 11px; border: none; background: transparent;")
+        analyzer_layout.addWidget(self._analyzer_stages)
+        self._analyzer_count = QLabel()
+        self._analyzer_count.setStyleSheet(f"color: {fg}; font-size: 11px; font-weight: 600; border: none; background: transparent;")
+        analyzer_layout.addWidget(self._analyzer_count)
+        self._analyzer_bar = QProgressBar()
+        self._analyzer_bar.setFixedHeight(4)
+        self._analyzer_bar.setTextVisible(False)
+        self._analyzer_bar.setStyleSheet(self._progress.styleSheet())
+        analyzer_layout.addWidget(self._analyzer_bar)
+        self._analyzer_time = QLabel()
+        self._analyzer_time.setStyleSheet(f"color: {sub_fg}; font-size: 11px; border: none; background: transparent;")
+        analyzer_layout.addWidget(self._analyzer_time)
+        self._analyzer_box.hide()
         self._sub_fg = sub_fg
-        card_layout.addWidget(self._setu_box)
+        card_layout.addWidget(self._analyzer_box)
 
         c.addWidget(self._status_card)
 
@@ -255,7 +255,7 @@ class AnalysisProgressDialog(QDialog):
             (screen.height() - self.height()) // 2,
         )
 
-    def show_setu_status(self, status: dict) -> None:
+    def show_analyzer_status(self, status: dict) -> None:
         rows = []
         for stage in status["stages"]:
             if stage["state"] == "done":
@@ -268,33 +268,33 @@ class AnalysisProgressDialog(QDialog):
             rows.append(f'<tr><td style="color:{colour}; padding-right:6px;">{mark}</td>'
                         f'<td style="font-weight:{weight}; padding-right:16px;">{stage["title"]}</td>'
                         f'<td style="color:{self._sub_fg};" align="right">{time_text}</td></tr>')
-        self._setu_stages.setText(f'<table cellspacing="0" cellpadding="1">{"".join(rows)}</table>')
+        self._analyzer_stages.setText(f'<table cellspacing="0" cellpadding="1">{"".join(rows)}</table>')
         current = status.get("current")
         if current and current.get("total"):
             unit = f' {current["unit"]}' if current.get("unit") else ""
-            self._setu_count.setText(f'{current["title"]}: {current["done"]:,} of {current["total"]:,}{unit}')
-            self._setu_bar.setRange(0, current["total"])
-            self._setu_bar.setValue(current["done"])
-            self._setu_count.show()
-            self._setu_bar.show()
+            self._analyzer_count.setText(f'{current["title"]}: {current["done"]:,} of {current["total"]:,}{unit}')
+            self._analyzer_bar.setRange(0, current["total"])
+            self._analyzer_bar.setValue(current["done"])
+            self._analyzer_count.show()
+            self._analyzer_bar.show()
         else:
-            self._setu_count.setText(current["title"] if current else "")
-            self._setu_count.setVisible(bool(current))
-            self._setu_bar.hide()
+            self._analyzer_count.setText(current["title"] if current else "")
+            self._analyzer_count.setVisible(bool(current))
+            self._analyzer_bar.hide()
         remaining = status.get("remaining_s")
         if current is None:
-            left = "setu analysis finished"
+            left = "OpenSees Analyzer finished"
         elif remaining is None:
             left = "working out the time left…"
         else:
             left = _time_left(remaining, status.get("remaining_range_s"))
-        self._setu_time.setText(f'Elapsed {_duration(status["elapsed_s"])}  ·  {left}')
-        self._setu_box.show()
+        self._analyzer_time.setText(f'Elapsed {_duration(status["elapsed_s"])}  ·  {left}')
+        self._analyzer_box.show()
 
     def handle_message(self, msg: str, level: str) -> None:
-        if level == "setu":
+        if level == "analyzer":
             try:
-                self.show_setu_status(json.loads(msg))
+                self.show_analyzer_status(json.loads(msg))
             except (ValueError, KeyError, TypeError):
                 pass
             return
@@ -356,7 +356,7 @@ class AnalysisProgressDialog(QDialog):
 
             self._current_stage_text = clean_bare
             self._stage_lbl.setText(f"{clean_bare} [{self._current_pct}%]")
-        elif bare.startswith("setu:") and "deck nodes" not in bare:
+        elif bare.startswith("OpenSees Analyzer:") and "deck nodes" not in bare:
             self._current_stage_text = bare
             self._stage_lbl.setText(f"{bare} [{self._current_pct}%]")
 

@@ -143,7 +143,7 @@ class SummaryOverlay(QFrame):
             title += f" ({unit})"
         hud_text = f"<b>{title}</b><br>" + "-" * 38 + "<br>"
 
-        # sag: a setu deflection, downward negative. Its peak downward value leads as "Max sag", the least as "Least sag",
+        # sag: an OpenSees Analyzer deflection, downward negative. Its peak downward value leads as "Max sag", the least as "Least sag",
         # instead of the signed maximum (about 0) heading the table as "Max".
         if sag:
             summary_data = {g: {"max": v["min"], "min": v["max"]} for g, v in summary_data.items()}
@@ -595,7 +595,7 @@ class MplPlotWidget(QWidget):
             self._summary_overlay.update_data(
                 self._summary_data,
                 unit=self._value_unit_for_force_key(force_key),
-                sag=force_key in _DEFL_KEYS and force_key == "Dy" and self._ds_all.attrs.get("engine") == "setu",
+                sag=force_key in _DEFL_KEYS and force_key == "Dy" and self._ds_all.attrs.get("engine") == "opensees_analyzer",
             )
             if self._is_summary_checked:
                 self._summary_overlay.show()
