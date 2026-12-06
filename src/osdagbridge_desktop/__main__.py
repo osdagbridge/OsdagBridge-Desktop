@@ -72,7 +72,7 @@ def _ensure_std_streams():
 
 _ensure_std_streams()
 
-# Everything below the two calls above runs only from main(): setu's analysis process (and each Windows worker) is started with
+# Everything below the two calls above runs only from main(): OpenSees Analyzer's analysis process (and each Windows worker) is started with
 # spawn, which imports this module again, and must not load Qt, the 3D viewer or the UI, nor set up the database, for nothing.
 
 

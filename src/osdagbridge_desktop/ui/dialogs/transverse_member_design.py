@@ -967,7 +967,7 @@ class TransverseMemberDesign(QDialog):
             return
 
         try:
-            cb = backend.cross_bracing_forces()  # setu's member forces or the grillage's panel shears, as the design used
+            cb = backend.cross_bracing_forces()  # OpenSees Analyzer's brace member forces, as the design used
             self._cb_forces_df = cb.compute_panel_forces()
             forces_dict = cb.get_design_forces_dict()
             if not forces_dict or not forces_dict.get("pairs"):
