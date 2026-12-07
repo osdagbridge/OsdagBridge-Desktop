@@ -1182,7 +1182,7 @@ class TransverseMemberDesign(QDialog):
             bracing_w.setText(brace_label)
 
         pair_geom = self._forces_dict.get("geometry", {}).get(pair_key, {})
-        spacing = pair_geom.get("cb_spacing_m")
+        spacing = pair_geom.get("girder_spacing_m") if pair_geom.get("girder_spacing_m") is not None else pair_geom.get("cb_spacing_m")
         spacing_w = self._widgets.get(KEY_TD_CB_SECTION_INPUTS_SPACING)
         if spacing is not None and spacing_w:
             spacing_w.setText(f"{spacing:.3f} m")
@@ -1757,37 +1757,61 @@ class TransverseMemberDesign(QDialog):
                 member_data = self._member_designs(pair_designs, "rolled_beam", True)
                 res = _extract_osdag_summary(member_data) if member_data else {}
                 is_sec = res.get("section") or od.get(f"{KEY_MP_ED_IS_SECTION}.{_pid}") or "—"
-                conn = "N/A"
 
-                if member_data and ("Optimum.UR" in member_data or "Moment.Strength" in member_data or res.get("design_status") is not None):
+                m_knm = vals.get("moment_kNm") if vals.get("moment_kNm") is not None else vals.get("ed_moment_kNm")
+                v_kn = vals.get("shear_kN") if vals.get("shear_kN") is not None else vals.get("ed_shear_kN")
+
+                if m_knm is None:
+                    ed_f = od.get("end_diaphragm_forces_dict", {}).get("pairs", {}).get(pair_key, {})
+                    m_knm = ed_f.get("moment_kNm") if ed_f.get("moment_kNm") is not None else ed_f.get("ed_moment_kNm")
+                    v_kn = v_kn if v_kn is not None else (ed_f.get("shear_kN") if ed_f.get("shear_kN") is not None else ed_f.get("ed_shear_kN"))
+
+                m_str = f"{m_knm:.3f} kNm" if m_knm is not None else "—"
+                v_str = f"{v_kn:.3f}" if v_kn is not None else "—"
+
+                has_osdag = member_data and ("Optimum.UR" in member_data or "Moment.Strength" in member_data or res.get("design_status") is not None)
+                if has_osdag:
                     eff = res.get("efficiency")
                     cap_m = res.get("moment_capacity_kNm")
-                    slnd = res.get("slenderness") if res.get("slenderness") is not None else res.get("esr")
-
-                    eff_str  = f"{eff:.3f}" if eff is not None else "—"
-                    cap_str  = f"{cap_m:.2f}" if cap_m is not None else "—"
-                    slnd_str = f"{slnd:.1f}" if slnd is not None else "—"
-
-                    m_knm = vals.get("ed_moment_kNm")
-                    if m_knm is None:
-                        ed_f = od.get("end_diaphragm_forces_dict", {}).get("pairs", {}).get(pair_key, {})
-                        m_knm = ed_f.get("ed_moment_kNm")
-                    force_str = f"{m_knm:.2f}" if m_knm is not None else "—"
-
+                    eff_str = f"{eff:.3f}" if eff is not None else "—"
+                    cap_str = f"{cap_m:.2f}" if cap_m is not None else "—"
                     status_color, status = self._design_status(res)
-                    rows_html.append(
-                        f"<tr><td>{member_id}</td><td>Flexure (Bending)</td>"
-                        f"<td>{force_str}</td><td>{is_sec}</td><td>{conn}</td>"
-                        f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td>"
-                        f"<td style='color:{status_color};font-weight:bold;'>{status}</td></tr>"
-                    )
                 else:
-                    rows_html.append(
-                        f"<tr><td>{member_id}</td><td>Rolled Beam</td>"
-                        f"<td>—</td><td>{is_sec}</td><td>{conn}</td>"
-                        f"<td>—</td><td>—</td><td>—</td>"
-                        f"<td style='color:#555;font-weight:bold;'>Section Lookup</td></tr>"
-                    )
+                    eff_str = "—"
+                    cap_str = "—"
+                    m_gov = vals.get("moment_gov_lc")
+                    status_color = "#333333"
+                    status = f"Gov: {m_gov}" if m_gov else "Analysis Force"
+
+                # 1. Flexure (Bending) row
+                rows_html.append(
+                    f"<tr><td>{member_id}</td><td>Flexure (Bending)</td>"
+                    f"<td>{m_str}</td><td>{is_sec}</td>"
+                    f"<td>{cap_str}</td><td>{eff_str}</td>"
+                    f"<td style='color:{status_color};font-weight:bold;'>{status}</td></tr>"
+                )
+
+                # 2. Shear row
+                v_gov = vals.get("shear_gov_lc")
+                cap_v = res.get("shear_capacity_kN") if has_osdag else None
+                if cap_v is not None:
+                    cap_v_str = f"{cap_v:.2f}"
+                    ur_v = (v_kn / cap_v) if (v_kn is not None and cap_v > 0) else None
+                    ur_v_str = f"{ur_v:.3f}" if ur_v is not None else "—"
+                    v_color = "green" if (ur_v is not None and ur_v <= 1.0) else "red"
+                    v_status = "PASS" if (ur_v is not None and ur_v <= 1.0) else "FAIL"
+                else:
+                    cap_v_str = "—"
+                    ur_v_str = "—"
+                    v_color = "#333333"
+                    v_status = f"Gov: {v_gov}" if v_gov else "Analysis Force"
+
+                rows_html.append(
+                    f"<tr><td>{member_id}</td><td>Shear</td>"
+                    f"<td>{v_str}</td><td>{is_sec}</td>"
+                    f"<td>{cap_v_str}</td><td>{ur_v_str}</td>"
+                    f"<td style='color:{v_color};font-weight:bold;'>{v_status}</td></tr>"
+                )
 
             elif ed_type == ED_TYPE_WELDED_BEAM:
                 member_data = self._member_designs(pair_designs, "welded_beam", True)
@@ -1844,19 +1868,27 @@ class TransverseMemberDesign(QDialog):
         if not rows_html:
             return self._empty_design_check_html()
 
-        return self._wrap_design_check_table(rows_html)
+        return self._wrap_design_check_table(
+            rows_html,
+            include_conn_slend=(ed_type != ED_TYPE_ROLLED_BEAM),
+        )
     
-    def _wrap_design_check_table(self, rows_html: list[str]) -> str:
+    def _wrap_design_check_table(self, rows_html: list[str], include_conn_slend: bool = True) -> str:
         hdr_style = "background:#f0f0f0;font-weight:bold;padding:5px 8px;border-bottom:2px solid #ddd;"
         td_style  = "padding:4px 8px;border-bottom:1px solid #e8e8e8;"
+        conn_slend_hdr = (
+            f"<th style='{hdr_style}'>Connection</th>"
+            f"<th style='{hdr_style}'>λ (slend.)</th>"
+            if include_conn_slend
+            else ""
+        )
         header = (
             f"<tr>"
             f"<th style='{hdr_style}'>Member</th>"
             f"<th style='{hdr_style}'>Force Type</th>"
             f"<th style='{hdr_style}'>Force (kN)</th>"
             f"<th style='{hdr_style}'>Section</th>"
-            f"<th style='{hdr_style}'>Connection</th>"
-            f"<th style='{hdr_style}'>λ (slend.)</th>"
+            f"{conn_slend_hdr}"
             f"<th style='{hdr_style}'>Capacity (kN)</th>"
             f"<th style='{hdr_style}'>Utilization Ratio</th>"
             f"<th style='{hdr_style}'>Status</th>"
