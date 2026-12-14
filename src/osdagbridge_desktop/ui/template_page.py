@@ -696,7 +696,7 @@ class CustomWindow(QWidget):
             self.input_dock.is_require_field_changed = False
 
         print("\n@@input_dictionary_after (common_design_func):\n")
-        pprint(self.input_dict)
+        # pprint(self.input_dict)
         
         if trigger == "Design":
 
