@@ -99,6 +99,15 @@ from osdagbridge_core.bridge_types.plate_girder.crossbracingforces import (
     _ED_BOTTOM_CHORD_PROP_KEYS,
 )
 
+
+def print(*args, **kwargs):  # noqa: A001 - silence terminal output from this module
+    """No-op replacement for the built-in print within this module.
+
+    Remove this function to re-enable the console prints.
+    """
+    return None
+
+
 _PROP_LABEL_TO_FIELD = {
     "L (m)":     "L",
     "H (m)":     "H",

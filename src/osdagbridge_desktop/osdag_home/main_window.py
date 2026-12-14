@@ -40,6 +40,15 @@ import platform
 import ctypes
 from ctypes import wintypes
 
+
+def print(*args, **kwargs):  # noqa: A001 - silence terminal output from this module
+    """No-op replacement for the built-in print within this module.
+
+    Remove this function to re-enable the console prints.
+    """
+    return None
+
+
 # ============= Resize implementation start ===============
 # Detect OS
 IS_WINDOWS = platform.system() == "Windows"
