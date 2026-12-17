@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QWidget, QPushButton, QScrollArea
 from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, QSize
 from PySide6.QtGui import QPainter, QPen, QColor, QFont, QBrush, QPolygonF, QIcon, QPixmap, QPainterPath
 from osdagbridge_core.utils.common import *
-from osdagbridge_desktop.cad.irc5_geometry import (
+from osdagbridge_core.core.cad.irc5_geometry import (
     CrashBarrierGeometry,
     RailingGeometry,
     MedianGeometry,
