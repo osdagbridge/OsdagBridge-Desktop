@@ -1511,20 +1511,11 @@ class TransverseMemberDesign(QDialog):
         return designed or user
 
     @staticmethod
-    def _design_status(res: dict) -> tuple[str, str]:
-        """Status colour/label for one Osdag design result.
-
-        A failed Osdag run returns no efficiency (every value comes back blank),
-        so efficiency alone cannot distinguish FAIL from "not run" — the
-        module's own design_status is used when present.
-        """
-        eff = res.get("efficiency")
-        if eff is not None:
-            return ("#3a7d00", "PASS") if eff <= 1.0 else ("#c0392b", "FAIL")
-        status = res.get("design_status")
-        if status is False:
-            return "#c0392b", "FAIL"
-        return "#888888", "N/A"
+    def _utilization_text(res: dict, eff_str: str) -> str:
+        """Utilization ratio, or FAIL when the design failed without one."""
+        if res.get("efficiency") is None and res.get("design_status") is False:
+            return "<span style='color:#c0392b;font-weight:bold;'>FAIL</span>"
+        return eff_str
 
     def _build_cb_design_check_html(self, pair_key: str, forces_dict: dict, designs_dict: dict) -> str:
         from osdagbridge_core.bridge_types.plate_girder.results_data import _extract_osdag_summary
@@ -1585,14 +1576,13 @@ class TransverseMemberDesign(QDialog):
                     eff_str  = eff    if eff    is not None else "—"
                     slnd_str = slnd   if slnd   is not None else "—"
 
-                    status_color, status = self._design_status(res)
+                    eff_str = self._utilization_text(res, eff_str)
 
                     rows_html.append(
                         f"<tr>"
                         f"<td>{member_id}</td><td>{label} ({force_type})</td>"
                         f"<td>{force_kn:.3f}</td><td>{section}</td><td>{conn}</td>"
                         f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td>"
-                        f"<td style='color:{status_color};font-weight:bold;'>{status}</td>"
                         f"</tr>"
                     )
 
@@ -1614,11 +1604,10 @@ class TransverseMemberDesign(QDialog):
             f"<th style='{hdr_style}'>λ (slend.)</th>"
             f"<th style='{hdr_style}'>Capacity (kN)</th>"
             f"<th style='{hdr_style}'>Utilization Ratio</th>"
-            f"<th style='{hdr_style}'>Status</th>"
             f"</tr>"
         )
         empty_row = (
-            f"<tr>" + f"<td style='{td_style}'>—</td>" * 9 + f"</tr>"
+            f"<tr>" + f"<td style='{td_style}'>—</td>" * 8 + f"</tr>"
         )
         return (
             "<style>"
@@ -1689,12 +1678,11 @@ class TransverseMemberDesign(QDialog):
                     cap_str  = f"{cap_kn:.2f}" if cap_kn is not None else "—"
                     eff_str  = f"{eff:.3f}"    if eff    is not None else "—"
                     slnd_str = f"{slnd:.1f}"   if slnd   is not None else "—"
-                    status_color, status = self._design_status(res)
+                    eff_str  = self._utilization_text(res, eff_str)
                     rows_html.append(
                         f"<tr><td>{member_id}</td><td>Beam ({force_type})</td>"
                         f"<td>{force_kn:.3f}</td><td>{section}</td><td>{conn}</td>"
-                        f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td>"
-                        f"<td style='color:{status_color};font-weight:bold;'>{status}</td></tr>"
+                        f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td></tr>"
                     )
             else:  # Cross Bracing — same structure as CB but E prefix already handled
                 for label, member_type, t_key, c_key in ed_row_members:
@@ -1715,12 +1703,11 @@ class TransverseMemberDesign(QDialog):
                         cap_str  = f"{cap_kn:.2f}" if cap_kn is not None else "—"
                         eff_str  = f"{eff:.3f}"    if eff    is not None else "—"
                         slnd_str = f"{slnd:.1f}"   if slnd   is not None else "—"
-                        status_color, status = self._design_status(res)
+                        eff_str  = self._utilization_text(res, eff_str)
                         rows_html.append(
                             f"<tr><td>{member_id}</td><td>{label} ({force_type})</td>"
                             f"<td>{force_kn:.3f}</td><td>{section}</td><td>{conn}</td>"
-                            f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td>"
-                            f"<td style='color:{status_color};font-weight:bold;'>{status}</td></tr>"
+                            f"<td>{slnd_str}</td><td>{cap_str}</td><td>{eff_str}</td></tr>"
                         )
 
         if not rows_html:
@@ -1741,7 +1728,6 @@ class TransverseMemberDesign(QDialog):
             f"<th style='{hdr_style}'>λ (slend.)</th>"
             f"<th style='{hdr_style}'>Capacity (kN)</th>"
             f"<th style='{hdr_style}'>Utilization Ratio</th>"
-            f"<th style='{hdr_style}'>Status</th>"
             f"</tr>"
         )
         rows_styled = [r.replace("<td>", f"<td style='{td_style}'>") for r in rows_html]
