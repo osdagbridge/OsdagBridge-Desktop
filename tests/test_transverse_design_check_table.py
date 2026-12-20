@@ -58,24 +58,35 @@ def test_empty_table_has_no_status_column(dialog):
     assert body == [["—"] * COLUMNS]
 
 
+RED, GREEN = "#c0392b", "#3a7d00"
+EXACTLY_ONE = dict(PASSED, **{"Member.efficiency": "1.0"})
+
+
+def ratio(cell):
+    color = re.search(r"color:(#[0-9a-fA-F]{6})", cell)
+    return re.sub(r"<[^>]+>", "", cell), color.group(1) if color else None
+
+
 @pytest.mark.parametrize("design, expected", [
-    (PASSED, "0.42"),
-    (FAILED_WITH_RATIO, "1.88"),
+    (PASSED, ("42%", GREEN)),
+    (EXACTLY_ONE, ("100%", GREEN)),
+    (FAILED_WITH_RATIO, ("188%", RED)),
 ])
-def test_crossbracing_keeps_utilization_ratio(dialog, design, expected):
+def test_crossbracing_shows_ratio_as_percentage(dialog, design, expected):
     designs = {PAIR: {"diagonal": {"tension": design, "compression": design}}}
     body = check_table(dialog._build_cb_design_check_html(PAIR, forces(), designs))
-    assert [row[-1] for row in body] == [expected, expected]
+    assert [ratio(row[-1]) for row in body] == [expected, expected]
 
 
 @pytest.mark.parametrize("design, expected", [
-    (PASSED, "0.420"),
-    (FAILED_WITH_RATIO, "1.880"),
+    (PASSED, ("42%", GREEN)),
+    (EXACTLY_ONE, ("100%", GREEN)),
+    (FAILED_WITH_RATIO, ("188%", RED)),
 ])
-def test_end_diaphragm_keeps_utilization_ratio(dialog, design, expected):
+def test_end_diaphragm_shows_ratio_as_percentage(dialog, design, expected):
     designs = {PAIR: {"ed_designs": {"diagonal": {"tension": design, "compression": design}}}}
     body = check_table(dialog._build_ed_design_check_html(PAIR, forces(), designs))
-    assert [row[-1] for row in body] == [expected] * 4
+    assert [ratio(row[-1]) for row in body] == [expected] * 4
 
 
 @pytest.mark.parametrize("builder, designs", [
@@ -84,7 +95,7 @@ def test_end_diaphragm_keeps_utilization_ratio(dialog, design, expected):
 ])
 def test_failed_design_without_ratio_shows_fail(dialog, builder, designs):
     body = check_table(getattr(dialog, builder)(PAIR, forces(compression=None), designs))
-    assert body and all("FAIL" in row[-1] for row in body)
+    assert body and all(ratio(row[-1]) == ("FAIL", RED) for row in body)
 
 
 def test_member_not_designed_shows_dash(dialog):

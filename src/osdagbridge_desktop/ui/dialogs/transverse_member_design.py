@@ -1511,11 +1511,15 @@ class TransverseMemberDesign(QDialog):
         return designed or user
 
     @staticmethod
-    def _utilization_text(res: dict, eff_str: str) -> str:
-        """Utilization ratio, or FAIL when the design failed without one."""
-        if res.get("efficiency") is None and res.get("design_status") is False:
-            return "<span style='color:#c0392b;font-weight:bold;'>FAIL</span>"
-        return eff_str
+    def _utilization_text(res: dict) -> str:
+        """Utilization ratio as a percentage, red above 100% and green otherwise."""
+        eff = res.get("efficiency")
+        if eff is None:
+            if res.get("design_status") is False:
+                return "<span style='color:#c0392b;font-weight:bold;'>FAIL</span>"
+            return "—"
+        color = "#c0392b" if eff > 1.0 else "#3a7d00"
+        return f"<span style='color:{color};font-weight:bold;'>{round(eff * 100)}%</span>"
 
     def _build_cb_design_check_html(self, pair_key: str, forces_dict: dict, designs_dict: dict) -> str:
         from osdagbridge_core.bridge_types.plate_girder.results_data import _extract_osdag_summary
@@ -1568,15 +1572,12 @@ class TransverseMemberDesign(QDialog):
                     res     = _extract_osdag_summary(member_data.get(force_type.lower()) or {})
                     section = self._resolve_section(res.get("section"), input_section.get(member_type)) or "—"
                     cap_kn  = res.get("capacity_kN")
-                    eff     = res.get("efficiency")
                     slnd    = res.get("slenderness")
                     conn    = res.get("connection") or "—"
 
                     cap_str  = cap_kn if cap_kn is not None else "—"
-                    eff_str  = eff    if eff    is not None else "—"
+                    eff_str  = self._utilization_text(res)
                     slnd_str = slnd   if slnd   is not None else "—"
-
-                    eff_str = self._utilization_text(res, eff_str)
 
                     rows_html.append(
                         f"<tr>"
@@ -1672,13 +1673,11 @@ class TransverseMemberDesign(QDialog):
                     res      = _extract_osdag_summary(member_data.get(force_type.lower()) or {})
                     section  = res.get("section")   or "—"
                     cap_kn   = res.get("capacity_kN")
-                    eff      = res.get("efficiency")
                     slnd     = res.get("slenderness")
                     conn     = res.get("connection") or "—"
                     cap_str  = f"{cap_kn:.2f}" if cap_kn is not None else "—"
-                    eff_str  = f"{eff:.3f}"    if eff    is not None else "—"
+                    eff_str  = self._utilization_text(res)
                     slnd_str = f"{slnd:.1f}"   if slnd   is not None else "—"
-                    eff_str  = self._utilization_text(res, eff_str)
                     rows_html.append(
                         f"<tr><td>{member_id}</td><td>Beam ({force_type})</td>"
                         f"<td>{force_kn:.3f}</td><td>{section}</td><td>{conn}</td>"
@@ -1697,13 +1696,11 @@ class TransverseMemberDesign(QDialog):
                         res      = _extract_osdag_summary(member_data.get(force_type.lower()) or {})
                         section  = self._resolve_section(res.get("section"), input_section.get(member_type)) or "—"
                         cap_kn   = res.get("capacity_kN")
-                        eff      = res.get("efficiency")
                         slnd     = res.get("slenderness")
                         conn     = res.get("connection") or "—"
                         cap_str  = f"{cap_kn:.2f}" if cap_kn is not None else "—"
-                        eff_str  = f"{eff:.3f}"    if eff    is not None else "—"
+                        eff_str  = self._utilization_text(res)
                         slnd_str = f"{slnd:.1f}"   if slnd   is not None else "—"
-                        eff_str  = self._utilization_text(res, eff_str)
                         rows_html.append(
                             f"<tr><td>{member_id}</td><td>{label} ({force_type})</td>"
                             f"<td>{force_kn:.3f}</td><td>{section}</td><td>{conn}</td>"
