@@ -24,8 +24,8 @@ from osdagbridge_core.utils.osi_validator import validate_osi_inputs
 from osdagbridge_core.utils.logger import bridge_logger
 from osdagbridge_desktop.ui.utils.custom_widgets import ToolBarWidget
 from osdagbridge_desktop.ui.utils.custom_cursors import pointing_hand_cursor
-import json
-from pathlib import Path
+
+
 class LoggerStdoutRedirector:
     def __init__(self, logger_func, original_stdout=None):
         self.logger_func = logger_func
@@ -484,6 +484,7 @@ class CustomWindow(QWidget):
 
         # To Update the Input Dictionary before opening it
         dlg.set_input_dictionary(self.input_dict, initial_defaults=self._ai_initial_defaults)
+        self.publish_custom_load_geometry(dlg.working_input_dict)
 
         # Update Internal 2D CAD State
         # Single Source of Truth = _last_mapped_params dict in BridgeDualCADWidget
@@ -909,7 +910,7 @@ class CustomWindow(QWidget):
             ).exec()
 
     def publish_custom_load_geometry(self, input_dict):
-        """Publish bridge geometry in meters for CustomLoadCanvas."""
+        """Publish bridge geometry in meters for BridgePlanCanvas."""
 
         footpath = input_dict.get(KEY_FOOTPATH, "None")
 
@@ -983,17 +984,21 @@ class CustomWindow(QWidget):
             ),
         }
 
-        geometry_file = Path.home() / "osdagbridge_geometry.json"
+        required_geometry = (
+            (KEY_SPAN, "span_length"),
+            (KEY_CARRIAGEWAY_WIDTH, "carriageway_width"),
+            (KEY_TS_NO_OF_GIRDERS, "number_of_girders"),
+            (KEY_TS_GIRDER_SPACING, "girder_spacing"),
+        )
+        if any(
+            input_dict.get(input_key) in (None, "")
+            or geometry[geometry_key] <= 0
+            for input_key, geometry_key in required_geometry
+        ):
+            return
 
-        try:
-            with open(geometry_file, "w", encoding="utf-8") as file:
-                json.dump(geometry, file)
-
-        except (PermissionError, OSError) as error:
-            print(
-                "Could not update bridge geometry JSON:",
-                error
-            )
+        if self._additional_inputs_dialog is not None:
+            self._additional_inputs_dialog.update_bridge_plan_geometry(geometry)
 
     def update_cad_from_inputs(self):
         """

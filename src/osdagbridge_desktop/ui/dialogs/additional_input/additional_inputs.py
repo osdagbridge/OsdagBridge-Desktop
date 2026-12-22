@@ -216,7 +216,7 @@ class AdditionalInputs(QDialog):
             self.findChildren(QPushButton)
         )
         for w in widgets:
-            w.setEnabled(not lock)
+            w.setEnabled(not lock and not w.property("always_disabled"))
             if lock:
                 w.installEventFilter(self)
             else:
@@ -858,6 +858,14 @@ class AdditionalInputs(QDialog):
         if cad:
             cad.update_from_bridge_inputs(self.working_input_dict)
 
+    def update_bridge_plan_geometry(self, geometry: dict) -> None:
+        from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import (
+            BridgePlanCanvas,
+        )
+
+        canvas = self.findChild(BridgePlanCanvas)
+        if canvas is not None:
+            canvas.update_geometry(**geometry)
 
     def refresh_typical_section(self):  # refresh: enables/disables Typical Section subtabs and widgets per conditions
         self._apply_tab_active_conditions(self._TYPICAL_SECTION_TAB_CONDITIONS)

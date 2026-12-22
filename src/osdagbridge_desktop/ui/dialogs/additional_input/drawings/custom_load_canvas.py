@@ -1,11 +1,10 @@
 import sys
-import json
 import math
-from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt, QRectF, QPointF
+from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtWidgets import (
     QApplication,
+    QGraphicsItem,
     QGraphicsView,
     QGraphicsScene,
     QGraphicsRectItem,
@@ -18,12 +17,96 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QPolygonF,
+    QPainterPath,
     QPainter,
     QPixmap,
 )
+from PySide6.QtWidgets import (
+    QGraphicsView,
+    QGraphicsScene,
+    QGraphicsPolygonItem,
+    QGraphicsRectItem,
+    QGraphicsLineItem,
+    QGraphicsSimpleTextItem,
+)
+from PySide6.QtGui import QPen, QBrush, QColor, QPolygonF, QPainter, QFont
+from PySide6.QtCore import Qt, QPointF, QRectF
+
+_PALETTE = {
+    "background": "#f5f7f9",
+    "deck": "#afafaf",
+    "deck_border": "#3c3c3c",
+    "support": "#969696",
+    "load": "#D32F2F",
+    "text": "#1a1a1a",
+    "text_title": "#1e293b",
+    "grid": "#d2d7dc",
+    "white": "#ffffff",
+}
+
+_W = 1000.0
+_H = 400.0
+_DECK_THICK = 40.0
+_MARGIN = 150.0
+_GRID_Y_OFFSET = 60.0
+_DIM_Y_OFFSET = 120.0
+_TITLE_Y = 50.0
+_ARROW_LEN = 80.0
+_ARROW_HEAD_W = 12.0
+_ARROW_HEAD_H = 18.0
+_ARROW_STROKE = 6.0
+_GIRDER_WIDTH_FRAC = 0.04
+_GIRDER_HEIGHT_FRAC = 1.5
+_GIRDER_POSITIONS = [0.2, 0.5, 0.8]
+_GIRDER_LABELS = ["G1", "G2", "G3"]
+_SUPPORT_W = 40.0
+_SUPPORT_H = 40.0
+_LINE_ARROW_DIST = 60.0
 
 
-class CustomLoadCanvas(QGraphicsView):
+class _HoverLabelsMixin:
+    def set_hover_labels(self, labels):
+        self._hover_labels = labels
+        bounds = self.sceneBoundingRect()
+        for label in labels:
+            bounds = bounds.united(label.sceneBoundingRect())
+            label.setVisible(False)
+        self._hover_bounds = self.mapRectFromScene(bounds)
+        self.setAcceptHoverEvents(True)
+
+    def shape(self):
+        shape = super().shape()
+        hover_bounds = getattr(self, "_hover_bounds", None)
+        if hover_bounds is not None:
+            path = QPainterPath()
+            path.addRect(hover_bounds)
+            shape = shape.united(path)
+        return shape
+
+    def hoverEnterEvent(self, event):
+        for label in self._hover_labels:
+            label.setVisible(True)
+        event.accept()
+
+    def hoverLeaveEvent(self, event):
+        for label in self._hover_labels:
+            label.setVisible(False)
+        event.accept()
+
+
+class _HoverableRectItem(_HoverLabelsMixin, QGraphicsRectItem):
+    pass
+
+
+class _HoverableLineItem(_HoverLabelsMixin, QGraphicsLineItem):
+    pass
+
+
+class _HoverablePolygonItem(_HoverLabelsMixin, QGraphicsPolygonItem):
+    pass
+
+
+class BridgePlanCanvas(QGraphicsView):
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -36,6 +119,8 @@ class CustomLoadCanvas(QGraphicsView):
 
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setWindowTitle("Custom Load - Bridge CAD")
 
         self.geometry = {
@@ -59,15 +144,16 @@ class CustomLoadCanvas(QGraphicsView):
             "railing_height": 0.0,
             "railing_width": 0.0,
         }
+        self.detail_visibility = {
+            "girder_lines": False,
+            "cross_bracing": False,
+            "end_diaphragms": False,
+            "legend": False,
+            "x_z_axis": False,
+        }
+        self.custom_load_items = []
 
         self.draw_bridge_deck()
-
-        self.geometry_file = Path.home() / "osdagbridge_geometry.json"
-        self.last_received_data = None
-
-        self.geometry_timer = QTimer(self)
-        self.geometry_timer.timeout.connect(self.check_geometry_updates)
-        self.geometry_timer.start(300)
 
     # --------------------------------------------------
     # Helper functions
@@ -86,14 +172,16 @@ class CustomLoadCanvas(QGraphicsView):
     def add_line(self, x1, y1, x2, y2, color="#65717d", width=2, z_value=0):
         pen = QPen(QColor(color), width)
         pen.setCosmetic(True)
-        item = self.scene.addLine(x1, y1, x2, y2, pen)
+        item = _HoverableLineItem(x1, y1, x2, y2)
+        item.setPen(pen)
+        self.scene.addItem(item)
         item.setZValue(z_value)
         return item
 
     def add_rect(self, x, y, width, height, fill, outline="#65717d", z_value=0):
         pen = QPen(QColor(outline), 1.5)
         pen.setCosmetic(True)
-        item = QGraphicsRectItem(QRectF(x, y, width, height))
+        item = _HoverableRectItem(QRectF(x, y, width, height))
         item.setPen(pen)
         item.setBrush(QBrush(QColor(fill)))
         item.setZValue(z_value)
@@ -109,15 +197,16 @@ class CustomLoadCanvas(QGraphicsView):
         self.scene.addItem(item)
         return item
 
-    def add_arrowhead(self, x, y, direction, color="#303943"):
+    def add_arrowhead(self, x, y, direction, color="#303943", size=10):
+        half_size = size / 2
         if direction == "left":
-            points = [QPointF(x, y), QPointF(x + 10, y - 5), QPointF(x + 10, y + 5)]
+            points = [QPointF(x, y), QPointF(x + size, y - half_size), QPointF(x + size, y + half_size)]
         elif direction == "right":
-            points = [QPointF(x, y), QPointF(x - 10, y - 5), QPointF(x - 10, y + 5)]
+            points = [QPointF(x, y), QPointF(x - size, y - half_size), QPointF(x - size, y + half_size)]
         elif direction == "up":
-            points = [QPointF(x, y), QPointF(x - 5, y + 10), QPointF(x + 5, y + 10)]
+            points = [QPointF(x, y), QPointF(x - half_size, y + size), QPointF(x + half_size, y + size)]
         else:
-            points = [QPointF(x, y), QPointF(x - 5, y - 10), QPointF(x + 5, y - 10)]
+            points = [QPointF(x, y), QPointF(x - half_size, y - size), QPointF(x + half_size, y - size)]
 
         item = QGraphicsPolygonItem(QPolygonF(points))
         item.setPen(QPen(QColor(color), 1))
@@ -233,12 +322,14 @@ class CustomLoadCanvas(QGraphicsView):
         return x + (y - y_ref) * math.tan(math.radians(skew_angle))
 
     def add_skewed_band(self, x0, y_top, span, band_height, fill,
-                        outline="transparent", z_value=0):
+                        outline="transparent", z_value=0, y_ref=None):
         """Draw a longitudinal strip whose transverse end edges are skewed."""
         angle = float(self.geometry.get("skew_angle", 0.0))
-        x_top_left = self._skew_x(x0, y_top, y_top, angle)
+        if y_ref is None:
+            y_ref = y_top
+        x_top_left = self._skew_x(x0, y_top, y_ref, angle)
         x_top_right = x_top_left + span
-        x_bottom_left = self._skew_x(x0, y_top + band_height, y_top, angle)
+        x_bottom_left = self._skew_x(x0, y_top + band_height, y_ref, angle)
         x_bottom_right = x_bottom_left + span
 
         return self.add_polygon(
@@ -417,31 +508,25 @@ class CustomLoadCanvas(QGraphicsView):
 
         self.draw_bridge_deck()
 
-    def check_geometry_updates(self):
-        if not self.geometry_file.exists():
-            return
+    def set_detail_visibility(self, detail, visible):
+        self.detail_visibility[detail] = visible
+        self.draw_bridge_deck(fit_view=False)
 
-        try:
-            with open(self.geometry_file, "r", encoding="utf-8") as file:
-                updated_geometry = json.load(file)
-
-            if updated_geometry == self.last_received_data:
-                return
-
-            self.update_geometry(**updated_geometry)
-            self.last_received_data = updated_geometry.copy()
-            print("Bridge CAD updated from OsdagBridge UI.")
-
-        except (OSError, json.JSONDecodeError) as error:
-            print("Could not read bridge geometry:", error)
-        except ValueError as error:
-            print("Invalid bridge geometry received:", error)
+    def set_custom_load_items(self, load_items):
+        self.custom_load_items = load_items
+        transform = self.transform()
+        horizontal_scroll = self.horizontalScrollBar().value()
+        vertical_scroll = self.verticalScrollBar().value()
+        self.draw_bridge_deck(fit_view=False)
+        self.setTransform(transform)
+        self.horizontalScrollBar().setValue(horizontal_scroll)
+        self.verticalScrollBar().setValue(vertical_scroll)
 
     # --------------------------------------------------
     # Draw bridge deck
     # --------------------------------------------------
 
-    def draw_bridge_deck(self):
+    def draw_bridge_deck(self, fit_view=True):
         self.scene.clear()
 
         x0 = 100
@@ -458,10 +543,6 @@ class CustomLoadCanvas(QGraphicsView):
         median_enabled = self.geometry["median_enabled"]
         median_width = self.geometry["median_width"]
         skew_angle = float(self.geometry.get("skew_angle", 0.0))
-
-        # A disabled median must not cause errors when its stored height is zero.
-        if median_enabled and median_width > carriageway_width:
-            raise ValueError("Median width cannot be greater than carriageway width.")
 
         if footpath_mode == "NONE":
             effective_top_width = 0
@@ -501,18 +582,18 @@ class CustomLoadCanvas(QGraphicsView):
         if effective_top_width > 0:
             self.add_skewed_band(
                 x0, top_footpath_y, span, top_footpath_height,
-                footpath_color, "transparent", 0
+                footpath_color, "transparent", 0, y_ref=y0
             )
 
         self.add_skewed_band(
             x0, carriageway_y, span, carriageway_height,
-            carriageway_color, "transparent", 0
+            carriageway_color, "transparent", 0, y_ref=y0
         )
 
         if effective_bottom_width > 0:
             self.add_skewed_band(
                 x0, bottom_footpath_y, span, bottom_footpath_height,
-                footpath_color, "transparent", 0
+                footpath_color, "transparent", 0, y_ref=y0
             )
 
         # Median and crash barriers.
@@ -535,12 +616,6 @@ class CustomLoadCanvas(QGraphicsView):
             (crash_barrier_width / total_model_width) * total_width
             if crash_barrier_width > 0 else 0.0
         )
-        barrier_label = (
-            f"Crash Barrier ({crash_barrier_type}): "
-            f"W {crash_barrier_width:.2f} m, "
-            f"H {crash_barrier_height:.2f} m"
-        )
-
         if median_enabled and median_width > 0:
             median_height_drawing = (median_width / total_model_width) * total_width
             median_y = carriageway_y + (carriageway_height - median_height_drawing) / 2
@@ -548,10 +623,10 @@ class CustomLoadCanvas(QGraphicsView):
             # Draw a light concrete-grey median, then overlay a subtle
             # diagonal hatch. Both polygons use the same skewed outline so
             # the texture stays clipped to the median band.
-            median_top_left = self._skew_x(x0, median_y, median_y, skew_angle)
+            median_top_left = self._skew_x(x0, median_y, y0, skew_angle)
             median_top_right = median_top_left + span
             median_bottom_left = self._skew_x(
-                x0, median_y + median_height_drawing, median_y, skew_angle
+                x0, median_y + median_height_drawing, y0, skew_angle
             )
             median_bottom_right = median_bottom_left + span
             median_points = QPolygonF([
@@ -615,22 +690,22 @@ class CustomLoadCanvas(QGraphicsView):
         # Footpath-side barriers sit at the inner edge of the footpath.
         # The two-line representation is offset into the footpath, not
         # across the carriageway/footpath boundary.
-            elif barrier_spacing_drawing > 0 and footpath_mode != "NONE":
-                if effective_top_width > 0:
-                    top_barrier_center = carriageway_y - barrier_spacing_drawing / 2
+        elif barrier_spacing_drawing > 0 and footpath_mode != "NONE":
+            if effective_top_width > 0:
+                top_barrier_center = carriageway_y - barrier_spacing_drawing / 2
 
-                    self.add_crash_barrier_pair(
-                        x0, span, top_barrier_center, barrier_spacing_drawing,
-                        y0, skew_angle
-                    )
+                self.add_crash_barrier_pair(
+                    x0, span, top_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
 
-                if effective_bottom_width > 0:
-                    bottom_barrier_center = bottom_footpath_y + barrier_spacing_drawing / 2
+            if effective_bottom_width > 0:
+                bottom_barrier_center = bottom_footpath_y + barrier_spacing_drawing / 2
 
-                    self.add_crash_barrier_pair(
-                        x0, span, bottom_barrier_center, barrier_spacing_drawing,
-                        y0, skew_angle
-                    )
+                self.add_crash_barrier_pair(
+                    x0, span, bottom_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
         # No footpath and no median: crash barriers at both outer edges
         # of the carriageway.
         elif (
@@ -643,7 +718,7 @@ class CustomLoadCanvas(QGraphicsView):
 
             self.add_crash_barrier_pair(
                 x0, span, top_edge_center, barrier_spacing_drawing,
-                y0, skew_angle, barrier_label
+                y0, skew_angle
             )
             self.add_crash_barrier_pair(
                 x0, span, bottom_edge_center, barrier_spacing_drawing,
@@ -695,7 +770,9 @@ class CustomLoadCanvas(QGraphicsView):
             and railing_width > 0
         )
 
-        if crash_barrier_width > 0 or railing_enabled_for_legend:
+        if self.detail_visibility["legend"] and (
+            crash_barrier_width > 0 or railing_enabled_for_legend
+        ):
             self.add_cad_legend(
                 x0 + span * 0.60,
                 bridge_bottom + 105,
@@ -711,6 +788,12 @@ class CustomLoadCanvas(QGraphicsView):
         girder_spacing_drawing = (girder_spacing / total_model_width) * total_width
         total_girder_distance = (number_of_girders - 1) * girder_spacing_drawing
         if total_girder_distance > total_width:
+            warning = self.add_text(
+                x0, bridge_bottom + 35,
+                "Warning: Girder spacing reduced in preview to fit the deck.",
+                10, True,
+            )
+            warning.setDefaultTextColor(QColor("#c62828"))
 
             # Fit the girder layout inside the drawing width
             # so the remaining CAD annotations can be drawn.
@@ -722,27 +805,53 @@ class CustomLoadCanvas(QGraphicsView):
 
         first_girder_y = y0 + (total_width - total_girder_distance) / 2
 
-        for i in range(number_of_girders):
-            girder_y = first_girder_y + i * girder_spacing_drawing
-            # Longitudinal girders are drawn straight in the bridge axis direction.
-            self.add_line(
-                self._skew_x(x0, girder_y, y0, skew_angle),
-                girder_y,
-                self._skew_x(x0 + span, girder_y, y0, skew_angle),
-                girder_y,
-                girder_color,
-                4,
-                z_value=0.5,
-            )
+        girder_positions = [
+            first_girder_y + i * girder_spacing_drawing
+            for i in range(number_of_girders)
+        ]
+        if self.detail_visibility["girder_lines"]:
+            for girder_y in girder_positions:
+                # Longitudinal girders are drawn straight in the bridge axis direction.
+                self.add_line(
+                    self._skew_x(x0, girder_y, y0, skew_angle),
+                    girder_y,
+                    self._skew_x(x0 + span, girder_y, y0, skew_angle),
+                    girder_y,
+                    girder_color,
+                    4,
+                    z_value=0.5,
+                )
 
-        # Transverse members and panel station lines are skewed.
         panel_spacing = span / number_of_panels
 
-        for i in range(number_of_panels + 1):
-            x = x0 + i * panel_spacing
-            self.add_skewed_transverse(
-                x, y0, bridge_bottom, structural_color, 2, 1
-            )
+        if self.detail_visibility["cross_bracing"] and len(girder_positions) > 1:
+            for section in range(1, number_of_panels):
+                x = x0 + section * panel_spacing
+                for upper_y, lower_y in zip(girder_positions, girder_positions[1:]):
+                    self.add_skewed_transverse(
+                        x, upper_y, lower_y, "#ebeccd", 3, z_value=1.5
+                    )
+
+        if self.detail_visibility["end_diaphragms"] and len(girder_positions) > 1:
+            for x in (x0, x0 + span):
+                for upper_y, lower_y in zip(girder_positions, girder_positions[1:]):
+                    upper_x = self._skew_x(x, upper_y, y0, skew_angle)
+                    lower_x = self._skew_x(x, lower_y, y0, skew_angle)
+                    dx = lower_x - upper_x
+                    dy = lower_y - upper_y
+                    length = math.hypot(dx, dy)
+                    offset_x = -dy / length * 2
+                    offset_y = dx / length * 2
+                    for direction in (-1, 1):
+                        self.add_line(
+                            upper_x + direction * offset_x,
+                            upper_y + direction * offset_y,
+                            lower_x + direction * offset_x,
+                            lower_y + direction * offset_y,
+                            "#868664",
+                            3,
+                            z_value=1.5,
+                        )
 
         # Panel station markings at skewed deck bottom edge.
         for i in range(number_of_panels + 1):
@@ -772,7 +881,7 @@ class CustomLoadCanvas(QGraphicsView):
         x_bottom_left = self._skew_x(x0, bridge_bottom, y0, skew_angle)
         x_bottom_right = x_bottom_left + span
 
-        self.add_polygon(
+        deck_outline = self.add_polygon(
             [
                 QPointF(x_top_left, y0),
                 QPointF(x_top_right, y0),
@@ -783,6 +892,14 @@ class CustomLoadCanvas(QGraphicsView):
             "#596573",
             2,
         )
+        load_clip_boundary = QGraphicsPolygonItem(deck_outline.polygon())
+        load_clip_boundary.setPen(QPen(Qt.PenStyle.NoPen))
+        load_clip_boundary.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+        load_clip_boundary.setZValue(2)
+        load_clip_boundary.setFlag(
+            QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape
+        )
+        self.scene.addItem(load_clip_boundary)
 
         # Span dimension (kept horizontal, as a drawing annotation).
         dimension_y = bridge_bottom + 48
@@ -817,16 +934,44 @@ class CustomLoadCanvas(QGraphicsView):
             sections.append(("Footpath", effective_bottom_width, bottom_footpath_y, bridge_bottom))
 
         for name, actual_width, y1, y2 in sections:
-            x_end_y1 = self._skew_x(x0 + span, y1, y0, skew_angle)
-            x_end_y2 = self._skew_x(x0 + span, y2, y0, skew_angle)
+            section_y1, section_y2 = y1, y2
+            section_width = actual_width
+            if name == "Carriageway" and barrier_spacing_drawing > 0:
+                section_y1 += barrier_spacing_drawing
+                section_y2 -= barrier_spacing_drawing
+                section_width -= 2 * crash_barrier_width
+            elif name == "Footpath":
+                barrier_inset = (
+                    barrier_spacing_drawing
+                    if not (median_enabled and median_width > 0) else 0
+                )
+                if y1 == top_footpath_y:
+                    section_y1 += railing_spacing_drawing
+                    section_y2 -= barrier_inset
+                else:
+                    section_y1 += barrier_inset
+                    section_y2 -= railing_spacing_drawing
+                section_width -= railing_width
+                if barrier_inset > 0:
+                    section_width -= crash_barrier_width
+            x_end_y1 = self._skew_x(x0 + span, section_y1, y0, skew_angle)
+            x_end_y2 = self._skew_x(x0 + span, section_y2, y0, skew_angle)
+            section_dimension_x = dimension_x + 16 if name == "Carriageway" else dimension_x
 
-            self.add_line(x_end_y1, y1, extension_end, y1, "#596573", 1)
-            self.add_line(x_end_y2, y2, extension_end, y2, "#596573", 1)
+            self.add_line(x_end_y1, section_y1, extension_end, section_y1, "#596573", 1)
+            self.add_line(x_end_y2, section_y2, extension_end, section_y2, "#596573", 1)
 
-            self.add_line(dimension_x, y1, dimension_x, y2, "#303943", 1.3)
-            self.add_arrowhead(dimension_x, y1, "down")
-            self.add_arrowhead(dimension_x, y2, "up")
-            self.add_text(label_x, (y1 + y2) / 2 - 9, f"{name}: {actual_width:,.2f} m", 10)
+            self.add_line(
+                section_dimension_x, section_y1, section_dimension_x, section_y2,
+                "#303943", 1.3,
+            )
+            arrow_size = 8 if name == "Footpath" else 10
+            self.add_arrowhead(section_dimension_x, section_y1, "up", size=arrow_size)
+            self.add_arrowhead(section_dimension_x, section_y2, "down", size=arrow_size)
+            self.add_text(
+                label_x, (section_y1 + section_y2) / 2 - 9,
+                f"{name}: {section_width:,.2f} m", 10,
+            )
 
         # Overall bridge width dimension.
         dimension_x = x0 - 35
@@ -853,12 +998,217 @@ class CustomLoadCanvas(QGraphicsView):
         # Coordinate axes.
         axis_x = 45
         axis_y = 505
-        self.add_line(axis_x, axis_y, axis_x + 55, axis_y, "#303943", 2)
-        self.add_line(axis_x, axis_y, axis_x, axis_y - 55, "#303943", 2)
-        self.add_arrowhead(axis_x + 55, axis_y, "right")
-        self.add_arrowhead(axis_x, axis_y - 55, "up")
-        self.add_text(axis_x + 62, axis_y - 10, "X", 12, True)
-        self.add_text(axis_x - 8, axis_y - 80, "Z", 12, True)
+        if self.detail_visibility["x_z_axis"]:
+            self.add_line(axis_x, axis_y, axis_x + 55, axis_y, "#303943", 2)
+            self.add_line(axis_x, axis_y, axis_x, axis_y - 55, "#303943", 2)
+            self.add_arrowhead(axis_x + 55, axis_y, "right")
+            self.add_arrowhead(axis_x, axis_y - 55, "up")
+            self.add_text(axis_x + 62, axis_y - 10, "X", 12, True)
+            self.add_text(axis_x - 8, axis_y - 80, "Z", 12, True)
+
+        load_min_y = carriageway_y
+        load_max_y = bottom_footpath_y
+        barriers_inside_carriageway = (
+            median_enabled and median_width > 0
+        ) or (footpath_mode == "NONE" and not median_enabled)
+        if barriers_inside_carriageway and barrier_spacing_drawing > 0:
+            load_min_y += barrier_spacing_drawing + 2.5
+            load_max_y -= barrier_spacing_drawing + 2.5
+        if load_min_y > load_max_y:
+            load_min_y = load_max_y = (load_min_y + load_max_y) / 2
+
+        def map_load_position(load_x, load_z):
+            load_x = min(max(load_x, 0.0), span_length)
+            load_min_z = (
+                (bridge_bottom - load_max_y) / total_width * total_model_width
+            )
+            load_max_z = (
+                (bridge_bottom - load_min_y) / total_width * total_model_width
+            )
+            load_z = min(max(load_z, load_min_z), load_max_z)
+            canvas_x = x0 + load_x / span_length * span
+            canvas_y = bridge_bottom - load_z / total_model_width * total_width
+            return self._skew_x(canvas_x, canvas_y, y0, skew_angle), canvas_y
+
+        placed_load_label_rects = []
+
+        def add_load_labels(magnitude_text, coordinate_text, anchor_x, center_y):
+            magnitude = None
+            coordinates = None
+            labels = []
+            if magnitude_text:
+                magnitude = self.add_text(0, 0, magnitude_text, 11, True)
+                magnitude.setDefaultTextColor(QColor("#111827"))
+                magnitude.setZValue(7)
+                magnitude.setParentItem(load_clip_boundary)
+                labels.append(magnitude)
+            if coordinate_text:
+                coordinates = self.add_text(0, 0, coordinate_text, 10)
+                coordinates.setDefaultTextColor(QColor("#111827"))
+                coordinates.setZValue(7)
+                coordinates.setParentItem(load_clip_boundary)
+                labels.append(coordinates)
+
+            label_height = sum(label.boundingRect().height() for label in labels)
+            if magnitude and coordinates:
+                label_height += 2
+            label_width = max(label.boundingRect().width() for label in labels)
+            min_label_y = load_min_y + 2
+            max_label_y = load_max_y - label_height - 2
+            preferred_y = min(max(center_y - label_height / 2, min_label_y), max_label_y)
+            preferred_bottom = preferred_y + label_height
+            preferred_left = max(
+                self._skew_x(x0, preferred_y, y0, skew_angle),
+                self._skew_x(x0, preferred_bottom, y0, skew_angle),
+            ) + 2
+            preferred_right = min(
+                self._skew_x(x0 + span, preferred_y, y0, skew_angle),
+                self._skew_x(x0 + span, preferred_bottom, y0, skew_angle),
+            ) - label_width - 2
+            label_x = (
+                min(max(anchor_x, preferred_left), preferred_right)
+                if preferred_right >= preferred_left else preferred_left
+            )
+            label_y = preferred_y
+            step_y = label_height + 8
+            row_count = max(0, int((max_label_y - min_label_y) / step_y))
+            candidate_rows = [preferred_y]
+            for row in range(1, row_count + 1):
+                candidate_rows.extend((
+                    preferred_y - row * step_y,
+                    preferred_y + row * step_y,
+                ))
+
+            for candidate_y in candidate_rows:
+                if candidate_y < min_label_y or candidate_y > max_label_y:
+                    continue
+                candidate_bottom = candidate_y + label_height
+                label_left = max(
+                    self._skew_x(x0, candidate_y, y0, skew_angle),
+                    self._skew_x(x0, candidate_bottom, y0, skew_angle),
+                ) + 2
+                label_right = min(
+                    self._skew_x(x0 + span, candidate_y, y0, skew_angle),
+                    self._skew_x(x0 + span, candidate_bottom, y0, skew_angle),
+                ) - label_width - 2
+                if label_right < label_left:
+                    continue
+
+                preferred_x = min(max(anchor_x, label_left), label_right)
+                candidate_xs = [preferred_x]
+                slot_x = label_left
+                while slot_x <= label_right:
+                    candidate_xs.append(slot_x)
+                    slot_x += label_width + 8
+                for candidate_x in candidate_xs:
+                    label_rect = QRectF(
+                        candidate_x - 3, candidate_y - 2,
+                        label_width + 6, label_height + 4,
+                    )
+                    if not any(
+                        label_rect.intersects(existing_rect)
+                        for existing_rect in placed_load_label_rects
+                    ):
+                        label_x, label_y = candidate_x, candidate_y
+                        placed_load_label_rects.append(label_rect)
+                        break
+                else:
+                    continue
+                break
+
+            if magnitude:
+                magnitude.setPos(label_x, label_y)
+            if coordinates:
+                coordinates.setPos(
+                    label_x,
+                    label_y + (magnitude.boundingRect().height() + 2 if magnitude else 0),
+                )
+            background = QGraphicsRectItem(QRectF(
+                label_x - 3, label_y - 2, label_width + 6, label_height + 4
+            ))
+            background.setPen(QPen(QColor("#667085"), 0.6))
+            background.setBrush(QBrush(QColor("#ffffff")))
+            background.setZValue(6)
+            background.setParentItem(load_clip_boundary)
+            return [background] + labels
+
+        for load in self.custom_load_items:
+            load_type = load.get("load_type")
+            if load_type == "Point":
+                load_x = float(load["point_bearing"])
+                load_z = float(load["point_left"])
+                px, py = map_load_position(load_x, load_z)
+                marker = self.add_rect(
+                    px - 2, py - 2, 4, 4,
+                    _PALETTE["load"], _PALETTE["load"], z_value=4,
+                )
+                marker.setParentItem(load_clip_boundary)
+                marker.set_hover_labels(add_load_labels(
+                    f'{load["magnitude"]} kN',
+                    f"({load_x:g}, {load_z:g})",
+                    px + 28,
+                    py,
+                ))
+
+            elif load_type == "Line":
+                start_x = float(load["line_bearing_start"])
+                start_z = float(load["line_left_start"])
+                end_x = float(load["line_bearing_end"])
+                end_z = float(load["line_left_end"])
+                px1, py1 = map_load_position(start_x, start_z)
+                px2, py2 = map_load_position(end_x, end_z)
+                line = self.add_line(
+                    px1, py1, px2, py2,
+                    _PALETTE["load"], 2, z_value=4,
+                )
+                line.setParentItem(load_clip_boundary)
+                line.set_hover_labels(
+                    add_load_labels(
+                        f'{load["magnitude"]} kN/m',
+                        "",
+                        (px1 + px2) / 2 + 28,
+                        (py1 + py2) / 2 - 16,
+                    )
+                    + add_load_labels(
+                        "",
+                        f"({start_x:g}, {start_z:g})",
+                        px1 + 28,
+                        py1 - 10,
+                    )
+                    + add_load_labels(
+                        "",
+                        f"({end_x:g}, {end_z:g})",
+                        px2 + 28,
+                        py2 + 10,
+                    )
+                )
+
+            elif load_type == "Area":
+                start_x = float(load["line_bearing_start"])
+                start_z = float(load["line_left_start"])
+                end_x = float(load["line_bearing_end"])
+                end_z = float(load["line_left_end"])
+                corners = [
+                    map_load_position(start_x, start_z),
+                    map_load_position(end_x, start_z),
+                    map_load_position(end_x, end_z),
+                    map_load_position(start_x, end_z),
+                ]
+                area_color = QColor(_PALETTE["load"])
+                area_color.setAlpha(120)
+                area = _HoverablePolygonItem(
+                    QPolygonF([QPointF(x, y) for x, y in corners])
+                )
+                area.setPen(QPen(QColor(_PALETTE["load"]), 1.5))
+                area.setBrush(QBrush(area_color))
+                area.setZValue(3)
+                area.setParentItem(load_clip_boundary)
+                area.set_hover_labels(add_load_labels(
+                    f'{load["magnitude"]} kN/m²',
+                    f"({start_x:g}, {start_z:g}) ({end_x:g}, {end_z:g})",
+                    corners[0][0] + 28,
+                    corners[0][1] - 18,
+                ))
 
         # Keep the CAD drawing fit independent of the legend's size/position.
         # This prevents the compact legend from scaling the bridge CAD smaller.
@@ -866,7 +1216,31 @@ class CustomLoadCanvas(QGraphicsView):
         scene_bounds = self.scene.itemsBoundingRect().adjusted(-40, -40, 40, 40)
         self.scene.setSceneRect(scene_bounds)
         self._cad_fit_rect = cad_fit_rect
-        self.fitInView(self._cad_fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        if fit_view:
+            self.fitInView(self._cad_fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
+
+
+    # --------------------------------------------------
+    # Zoom controls
+    # --------------------------------------------------
+
+    def zoom_in(self):
+        self.scale(1.5, 1.5)
+
+    def zoom_out(self):
+        self.scale(1 / 1.5, 1 / 1.5)
+
+    def reset_view(self):
+         self.resetTransform()
+         self.scale(0.52, 0.52)
+         self.centerOn(self._cad_fit_rect.center())
+
+    def wheelEvent(self, event):
+        if event.angleDelta().y() > 0:
+            self.zoom_in()
+        else:
+            self.zoom_out()
+        event.accept()
 
     # --------------------------------------------------
     # Resize event
@@ -874,8 +1248,6 @@ class CustomLoadCanvas(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        fit_rect = getattr(self, "_cad_fit_rect", self.sceneRect())
-        self.fitInView(fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
 
 
 # ------------------------------------------------------
@@ -884,7 +1256,7 @@ class CustomLoadCanvas(QGraphicsView):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    window = CustomLoadCanvas()
+    window = BridgePlanCanvas()
     window.resize(1500, 850)
     window.show()
     sys.exit(app.exec())

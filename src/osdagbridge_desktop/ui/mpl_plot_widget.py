@@ -16,6 +16,7 @@ from PySide6.QtCore import Qt, QEvent, QTimer
 
 from navcube import NavCubeOverlay, NavCubeStyle
 from osdagbridge_desktop.ui.utils.mpl_widget_navcube_sync import MatplotlibNavCubeSync
+from osdagbridge_desktop.ui.docks.dock_utils import setup_loadcase_combo
 
 from osdagbridge_core.bridge_types.plate_girder.plot_generator import (
     build_figure_sfd,
@@ -136,15 +137,19 @@ class SummaryOverlay(QFrame):
         self.text_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         layout.addWidget(self.text_label)
 
-    def update_data(self, summary_data, unit=""):
+    def update_data(self, summary_data, unit="", sag=False):
         title = "Extreme Values Summary"
         if unit:
             title += f" ({unit})"
         hud_text = f"<b>{title}</b><br>" + "-" * 38 + "<br>"
 
+        # sag: an OpenSees Analyzer deflection, downward negative. Its peak downward value leads as "Max sag", the least as "Least sag",
+        # instead of the signed maximum (about 0) heading the table as "Max".
+        if sag:
+            summary_data = {g: {"max": v["min"], "min": v["max"]} for g, v in summary_data.items()}
         h_girder = "Girder".ljust(8).replace(" ", "&nbsp;")
-        h_max = "Max".rjust(10).replace(" ", "&nbsp;")
-        h_min = "Min".rjust(12).replace(" ", "&nbsp;")
+        h_max = ("Max sag" if sag else "Max").rjust(10).replace(" ", "&nbsp;")
+        h_min = ("Least sag" if sag else "Min").rjust(12).replace(" ", "&nbsp;")
         
         hud_text += f"<b>{h_girder}</b> | <span style='color: #FF4136;'><b>{h_max}</b></span> | <span style='color: #00E5FF;'><b>{h_min}</b></span><br>" + "-" * 38 + "<br>"
 
@@ -448,6 +453,7 @@ class MplPlotWidget(QWidget):
             combo_lc.clear()
             combo_lc.addItems(visible_loadcases)
             combo_lc.blockSignals(False)
+            setup_loadcase_combo(combo_lc)
             combo_lc.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo_lc.setMinimumContentsLength(12)
             combo_lc.currentTextChanged.connect(self.update_plot)
@@ -589,6 +595,7 @@ class MplPlotWidget(QWidget):
             self._summary_overlay.update_data(
                 self._summary_data,
                 unit=self._value_unit_for_force_key(force_key),
+                sag=force_key in _DEFL_KEYS and force_key == "Dy" and self._ds_all.attrs.get("engine") == "opensees_analyzer",
             )
             if self._is_summary_checked:
                 self._summary_overlay.show()
@@ -736,6 +743,9 @@ class MplPlotWidget(QWidget):
         # individual load cases; the "+" there is the ±300 mm offset.
         if loadcase.lower().startswith(("sv ", "sv-")):
             return True
+
+        if loadcase.startswith(("BASIC_", "ACCIDENTAL_", "SEISMIC_", "SLS_", "Envelope", "Design Envelope")):
+            return False
 
         # Do not display nodal-load arrows for load combinations.
         if "+" in loadcase:
