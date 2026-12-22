@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QPainter, QColor, QPen, QFont, QIcon
 
 from osdagbridge_core.utils.logger import bridge_logger
+from osdagbridge_desktop.ui.dialogs.custom_messagebox import CustomMessageBox, MessageBoxType
 
 # Green spinner animation
 class _SpinnerLabel(QLabel):
@@ -44,6 +45,7 @@ class AnalysisProgressDialog(QDialog):
         super().__init__(parent)
         self._cancel_event = cancel_event
         self._is_light = is_light_theme
+        self._confirm_dialog = None
         first_stage_name = "INPUT VALIDATION"
         total_stages = 14
         if bridge_logger.STAGE_MAP:
@@ -292,13 +294,18 @@ class AnalysisProgressDialog(QDialog):
         self._analyzer_box.show()
 
     def handle_message(self, msg: str, level: str) -> None:
+        is_cancelling = self._cancel_event.is_set()
         if level == "analyzer":
+            if is_cancelling:
+                return
             try:
                 self.show_analyzer_status(json.loads(msg))
             except (ValueError, KeyError, TypeError):
                 pass
             return
         if level == "progress":
+            if is_cancelling:
+                return
             try:
                 pct = int(msg.replace("__progress__", ""))
                 self._current_pct = pct
@@ -354,18 +361,74 @@ class AnalysisProgressDialog(QDialog):
             except Exception:
                 clean_bare = re.sub(r'\s*\[\d+%\s*\]$', '', bare)
 
-            self._current_stage_text = clean_bare
-            self._stage_lbl.setText(f"{clean_bare} [{self._current_pct}%]")
+            if not is_cancelling:
+                self._current_stage_text = clean_bare
+                self._stage_lbl.setText(f"{clean_bare} [{self._current_pct}%]")
         elif bare.startswith("OpenSees Analyzer:") and "deck nodes" not in bare:
-            self._current_stage_text = bare
-            self._stage_lbl.setText(f"{bare} [{self._current_pct}%]")
+            if not is_cancelling:
+                self._current_stage_text = bare
+                self._stage_lbl.setText(f"{bare} [{self._current_pct}%]")
 
-    def _on_stop(self):
+    def _confirm_stop(self) -> bool:
+        """Ask the user to confirm stopping the active analysis before cancelling."""
+        confirm_box = CustomMessageBox(
+            title="Confirm Stop Analysis",
+            text="Are you sure you want to stop the active analysis?",
+            informativeText="Current solver progress will be discarded and no design results will be updated.",
+            buttons=["Stop Analysis", "Continue"],
+            dialogType=MessageBoxType.Warning,
+        )
+        confirm_box.setWindowFlags(
+            confirm_box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint
+        )
+        if self._is_light:
+            confirm_box.titleBar.setStyleSheet(
+                "QWidget#CustomTitleBar { background-color: #f4f4f4; } "
+                "QLabel#TitleLabel { color: #000000; background: transparent; } "
+                "QToolButton#CloseButton { background-color: transparent; color: #000000; border: 0px; }"
+            )
+        else:
+            confirm_box.titleBar.setStyleSheet(
+                "QWidget#CustomTitleBar { background-color: #2c2c2c; } "
+                "QLabel#TitleLabel { color: #ffffff; background: transparent; } "
+                "QToolButton#CloseButton { background-color: transparent; color: #ffffff; border: 0px; }"
+            )
+        self._confirm_dialog = confirm_box
+        try:
+            result = confirm_box.exec()
+        finally:
+            self._confirm_dialog = None
+        return result == "Stop Analysis"
+
+    def close_confirmation(self) -> None:
+        """Dismiss an open stop-confirmation prompt if the run ends externally."""
+        dlg = getattr(self, "_confirm_dialog", None)
+        if dlg is not None:
+            dlg.reject()
+
+    def _apply_stop(self):
+        if self._cancel_event.is_set():
+            return
         self._cancel_event.set()
         self._stage_lbl.setText("Stopping analysis…")
+        self._stop_btn.setText("Stopping…")
         self._stop_btn.setEnabled(False)
+        if hasattr(self, "_log") and self._log is not None:
+            self._log.append(
+                '<span style="color:#FFA500; white-space:pre;">'
+                "Cancellation requested — stopping active analysis job..."
+                "</span>"
+            )
+
+    def _on_stop(self):
+        if self._cancel_event.is_set() or self._confirm_dialog is not None:
+            return
+        if not self._confirm_stop():
+            return
+        self._apply_stop()
 
     def closeEvent(self, event):
+        self.close_confirmation()
         self._spinner.stop()
         super().closeEvent(event)
 
@@ -407,6 +470,7 @@ def run_loading_dialog_process(stop_event, is_light_theme=True, label_queue=None
     timer = QTimer()
     def check_events():
         if stop_event.is_set() or (parent is not None and not parent.is_alive()):
+            dialog.close_confirmation()
             dialog.close()
             app.quit()
             return
@@ -495,6 +559,15 @@ class LoadingDialogManager:
         else:
             if self._dialog is not None and hasattr(self._dialog, 'handle_message'):
                 self._dialog.handle_message(msg, level)
+
+    def cancel(self, confirm: bool = False) -> None:
+        """Request cancellation for the active analysis popup."""
+        if confirm and not self._use_process and self._dialog is not None and hasattr(self._dialog, "_on_stop"):
+            self._dialog._on_stop()
+            return
+        self.cancel_event.set()
+        if not self._use_process and self._dialog is not None and hasattr(self._dialog, "_apply_stop"):
+            self._dialog._apply_stop()
 
     def is_cancelled(self) -> bool:
         # Check if Stop was clicked

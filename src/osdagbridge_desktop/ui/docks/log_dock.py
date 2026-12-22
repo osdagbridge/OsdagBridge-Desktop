@@ -37,6 +37,7 @@ class LogDock(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(5, 2, 5, 0)
         layout.setSpacing(0)
+        self._cancelling = False
 
         # Create a top strip for "Log Window"
         self.log_window_title = QLabel("Log Window")
@@ -61,6 +62,7 @@ class LogDock(QWidget):
 
     def reset(self):
         """Clear all log content and restore the initial 'Log initialized' state."""
+        self._cancelling = False
         self.log_display.clear()
         self.log_window_title.setText("Log Window")
         self.append_log(
@@ -68,11 +70,28 @@ class LogDock(QWidget):
             "info",
         )
 
+    def reset_status_title(self) -> None:
+        """Restore the default Log Window header for a fresh run."""
+        self._cancelling = False
+        self.log_window_title.setText("Log Window")
+
+    def set_cancelling_status(self) -> None:
+        """Indicate in the Log Window header that cancellation is in progress."""
+        self._cancelling = True
+        self.log_window_title.setText("Log Window  –  Cancelling analysis…")
+
+    def set_cancelled_status(self) -> None:
+        """Indicate in the Log Window header that the analysis was cancelled."""
+        self._cancelling = False
+        self.log_window_title.setText("Log Window  –  Cancelled")
+
     def append_log(self, message, log_level="info"):
         """Append a message to the log display with specified color."""
         if log_level == "analyzer":  # the progress window's status, not a log line
             return
         if log_level == "progress":
+            if getattr(self, "_cancelling", False):
+                return
             try:
                 pct = int(message.replace("__progress__", ""))
                 if pct == 0:

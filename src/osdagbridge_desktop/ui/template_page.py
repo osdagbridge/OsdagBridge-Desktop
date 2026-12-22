@@ -126,6 +126,12 @@ class CustomWindow(QWidget):
         # Snapshot of input_dict right after solve_extend_basic_input_dict (i.e. when
         # required fields changed). Used by the dialog's Defaults button.
         self._ai_initial_defaults: dict | None = None
+
+        # Active design run tracking (run tokens guard against late/stale completions)
+        self._design_running = False
+        self._design_run_seq = 0
+        self._active_design_run_id = None
+        self._cancel_watch_timer = None
       
         # AdditionalInputs - Created once on first use, shown/hidden thereafter.
         self._get_additional_inputs()
@@ -542,8 +548,19 @@ class CustomWindow(QWidget):
             return False  # Validation failed
         return True  # Validation passed
     
-    def _start_loading(self):
+    def _start_loading(self, run_id: int | None = None):
         """Start loading popup"""
+        expected_run_id = self._active_design_run_id if run_id is None else run_id
+        if hasattr(bridge_logger, "reset_cancel"):
+            bridge_logger.reset_cancel()
+        else:
+            bridge_logger._cancelled = False
+        if hasattr(self, 'logs_dock') and self.logs_dock is not None:
+            if hasattr(self.logs_dock, 'reset_status_title'):
+                self.logs_dock.reset_status_title()
+            else:
+                self.logs_dock.log_window_title.setText("Log Window")
+
         # Install global input blocker filter on QApplication instance to shield CustomWindow
         self._blocker_filter = InputBlockerFilter(self)
         QApplication.instance().installEventFilter(self._blocker_filter)
@@ -557,12 +574,20 @@ class CustomWindow(QWidget):
             self.input_dock.setEnabled(False)
         
         def _loading_cb(msg: str, level: str) -> None:
+            if not getattr(self, "_design_running", False) or getattr(self, "_active_design_run_id", None) != expected_run_id:
+                return
             # stdout_print goes to the log dock only; keep the loading popup clean
             if level == "stdout_print":
                 return
-            self.loading.send_message(msg, level)
-            if self.loading.is_cancelled():
+            loading = getattr(self, "loading", None)
+            if loading is not None and loading.is_cancelled():
                 bridge_logger.cancel()
+                if hasattr(self, 'logs_dock') and self.logs_dock is not None and hasattr(self.logs_dock, 'set_cancelling_status'):
+                    self.logs_dock.set_cancelling_status()
+                if level == "progress":
+                    return
+            if loading is not None:
+                loading.send_message(msg, level)
 
         # Register the signal relay (not the widget-touching callback) with
         # bridge_logger: logger calls arrive on the design worker thread, and the
@@ -573,24 +598,34 @@ class CustomWindow(QWidget):
         self._cancel_poller = self.loading.is_cancelled
         bridge_logger.add_callback(self._logger_relay)
         bridge_logger.add_cancel_poller(self._cancel_poller)
+
+        def _poll_cancel_state() -> None:
+            if not getattr(self, "_design_running", False) or getattr(self, "_active_design_run_id", None) != expected_run_id:
+                return
+            loading = getattr(self, "loading", None)
+            if loading is not None and loading.is_cancelled():
+                bridge_logger.cancel()
+                if hasattr(self, 'logs_dock') and self.logs_dock is not None and hasattr(self.logs_dock, 'set_cancelling_status'):
+                    self.logs_dock.set_cancelling_status()
+
+        self._cancel_watch_timer = QTimer(self)
+        self._cancel_watch_timer.timeout.connect(_poll_cancel_state)
+        self._cancel_watch_timer.start(100)
       
     
-    def _finish_loading(self):
+    def _finish_loading(self, preserve_log_title: bool = False):
         """Close the loading dialog box"""
-        # Uninstall input blocker filter
-        if hasattr(self, '_blocker_filter') and self._blocker_filter is not None:
-            try:
-                QApplication.instance().removeEventFilter(self._blocker_filter)
-            except Exception:
-                pass
-            self._blocker_filter = None
-            
         try:
-            if hasattr(self, 'loading') and self.loading is not None:
-                if hasattr(self, '_cancel_poller') and self._cancel_poller is not None:
-                    bridge_logger.remove_cancel_poller(self._cancel_poller)
-                    self._cancel_poller = None
-                self.loading.hide()
+            if hasattr(self, '_cancel_watch_timer') and self._cancel_watch_timer is not None:
+                try:
+                    self._cancel_watch_timer.stop()
+                    self._cancel_watch_timer.deleteLater()
+                except Exception:
+                    pass
+                self._cancel_watch_timer = None
+            if hasattr(self, '_cancel_poller') and self._cancel_poller is not None:
+                bridge_logger.remove_cancel_poller(self._cancel_poller)
+                self._cancel_poller = None
             if hasattr(self, '_logger_relay') and self._logger_relay is not None:
                 bridge_logger.remove_callback(self._logger_relay)
                 self._logger_relay = None
@@ -600,12 +635,27 @@ class CustomWindow(QWidget):
                 except Exception:
                     pass
                 self._loading_cb = None
-            if hasattr(self, 'logs_dock') and self.logs_dock is not None:
+            if hasattr(self, 'loading') and self.loading is not None:
+                self.loading.hide()
+            if hasattr(bridge_logger, "reset_cancel"):
+                bridge_logger.reset_cancel()
+            else:
+                bridge_logger._cancelled = False
+            if not preserve_log_title and hasattr(self, 'logs_dock') and self.logs_dock is not None:
                 try:
-                    self.logs_dock.log_window_title.setText("Log Window")
+                    if hasattr(self.logs_dock, 'reset_status_title'):
+                        self.logs_dock.reset_status_title()
+                    else:
+                        self.logs_dock.log_window_title.setText("Log Window")
                 except Exception:
                     pass
         finally:
+            if hasattr(self, '_blocker_filter') and self._blocker_filter is not None:
+                try:
+                    QApplication.instance().removeEventFilter(self._blocker_filter)
+                except Exception:
+                    pass
+                self._blocker_filter = None
             QApplication.restoreOverrideCursor()
             if hasattr(self, 'input_dock') and self.input_dock is not None:
                 self.input_dock.setEnabled(True)
@@ -693,10 +743,13 @@ class CustomWindow(QWidget):
             # Ignore Design clicks while a run is already in flight.
             if getattr(self, "_design_running", False):
                 return
+            self._design_run_seq = getattr(self, "_design_run_seq", 0) + 1
+            run_id = self._design_run_seq
+            self._active_design_run_id = run_id
             self._design_running = True
             self.backend.design_completed = False
 
-            self._start_loading()
+            self._start_loading(run_id)
 
             # Redirect stdout on the main thread before the worker starts; the
             # worker's prints are marshalled to the log via bridge_logger.
@@ -714,7 +767,11 @@ class CustomWindow(QWidget):
             # loop stays responsive; all UI wiring happens on the main thread in
             # _on_design_done (queued signal).
             class _DesignWorker(QObject):
-                finished = Signal(object, str, bool)  # (exception, traceback, cancelled)
+                finished = Signal(int, object, str, bool)  # (run_id, exception, traceback, cancelled)
+
+                def __init__(self, worker_run_id):
+                    super().__init__()
+                    self.run_id = worker_run_id
 
                 def run(self):
                     exc_obj, err_trace, cancelled = None, "", False
@@ -728,10 +785,10 @@ class CustomWindow(QWidget):
                             exc_obj, err_trace = exc, traceback.format_exc()
                     except Exception as exc:
                         exc_obj, err_trace = exc, traceback.format_exc()
-                    self.finished.emit(exc_obj, err_trace, cancelled)
+                    self.finished.emit(self.run_id, exc_obj, err_trace, cancelled)
 
             self._design_thread = QThread(self)
-            self._design_worker = _DesignWorker()
+            self._design_worker = _DesignWorker(run_id)
             self._design_worker.moveToThread(self._design_thread)
             self._design_thread.started.connect(self._design_worker.run)
             self._design_worker.finished.connect(self._on_design_done)
@@ -748,23 +805,48 @@ class CustomWindow(QWidget):
         elif trigger == "Additional Inputs":
             self._show_additional_inputs(target_tab=target_tab)
 
-    def _on_design_done(self, exc_obj, err_trace, cancelled):
+    def _on_design_done(self, run_id, exc_obj, err_trace, cancelled):
         """Main-thread completion handler for the background design run."""
         import sys
         import traceback
+
+        active_run_id = getattr(self, "_active_design_run_id", None)
+        if run_id != active_run_id:
+            # Ignore stale or late notifications from cancelled / superseded runs.
+            return
+
+        loading = getattr(self, "loading", None)
+        stop_requested = bool(loading is not None and loading.is_cancelled())
+        was_cancelled = bool(cancelled or stop_requested)
 
         # Worker is done printing; restore the real stdout.
         if getattr(self, "_design_original_stdout", None) is not None:
             sys.stdout = self._design_original_stdout
             self._design_original_stdout = None
         self._design_running = False
+        self._active_design_run_id = None
 
+        completed_successfully = False
         try:
-            if cancelled:
-                bridge_logger.warning("Analysis was stopped by the user.")
+            if was_cancelled:
+                self.backend.design_completed = False
+                try:
+                    self.backend.reset()
+                except Exception:
+                    pass
+                if not cancelled:
+                    bridge_logger.warning(
+                        "Analysis was stopped by the user; results from the cancelled run were discarded."
+                    )
+                else:
+                    bridge_logger.warning("Analysis was stopped by the user.")
+                if hasattr(self, "logs_dock") and self.logs_dock is not None and hasattr(self.logs_dock, "set_cancelled_status"):
+                    self.logs_dock.set_cancelled_status()
             elif isinstance(exc_obj, RuntimeError):
+                self.backend.design_completed = False
                 bridge_logger.error(f"Analysis failed: {exc_obj}")
             elif exc_obj is not None:
+                self.backend.design_completed = False
                 self._show_design_error(err_trace)
             else:
                 try:
@@ -788,15 +870,31 @@ class CustomWindow(QWidget):
                     self.cad_3d_widget.render_3d_cad(self.backend.get_3d_cad_parameters(), self.backend.input_dict.get(KEY_TS_OVERALL_WIDTH))
                     # Update design status
                     self.backend.design_completed = True
+                    completed_successfully = True
 
                 except Exception:
+                    self.backend.design_completed = False
                     self._show_design_error(traceback.format_exc())
         finally:
-            self._finish_loading()
+            self._finish_loading(preserve_log_title=was_cancelled)
 
-        if not cancelled:
+        if was_cancelled:
+            if getattr(self, "input_dock", None) is not None and self.input_dock.is_locked:
+                self.input_dock.toggle_lock(confirm=False)
+            self._show_design_cancelled()
+        elif completed_successfully:
             # Focus 3D-Cad widget
             self.cad_3d_view_toggle(force_show=True)
+
+    def _show_design_cancelled(self):
+        """Show confirmation when an active analysis run was cancelled (main thread only)."""
+        CustomMessageBox(
+            title="Analysis Cancelled",
+            text="The active analysis was cancelled by the user.",
+            informativeText="No design results were updated. You can review or modify your inputs and run Design again.",
+            buttons=["OK"],
+            dialogType=MessageBoxType.Warning,
+        ).exec()
 
     def _show_design_error(self, err_trace):
         """Log a design failure and surface it to the user (main thread only)."""
