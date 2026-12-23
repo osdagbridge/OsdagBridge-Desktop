@@ -1,6 +1,11 @@
+# set PIP_SRC=.\deps (windows cmd command to set the PIP_SRC environment variable)
+# $env:PIP_SRC = ".\deps" (windows powershell command to set the PIP_SRC environment variable)
+# export PIP_SRC=./deps (linux command to set the PIP_SRC environment variable)
+
+# conda create -f .\environment.yaml --strict-channel-priority
+
 name: osb-desktop
 channels:
-  - gsrathore
   - osdag
   - geompy
   - conda-forge
@@ -8,11 +13,35 @@ channels:
 
 dependencies:
   - python>=3.11,<3.13
-  - osdagbridge-core>=1.0.0
-  - pyside6>=6.5.0,<=6.9.3
+  - pyside6
+  - pythonocc-core
+  - numpy>=1.21.0
+  - scipy>=1.10.1
+  - pandas>=1.5.0
+  - matplotlib>=3.5
   - navcube
   - pyyaml
   - openpyxl
   - pip
+  - pytest
+
+  # dependencies specific to osdagbridge-core
+  - mplcursors
+  - pillow
+  - fiona
+  - shapely
+  - xarray
+  - ifcopenshell
+  - plotly
+  - pylatex
+  - osdag_latex_env
+  - click
+  - numba
+
+  # dependencies specific to osdag-core
+
+  # install osdagbridge-core and osdag-core from GitHub as editable packages
   - pip:
+    - -e git+https://github.com/zehen-249/osdagbridge-core.git@fix/env#egg=osdagbridge-core
+    - -e git+https://github.com/zehen-249/osdag-core.git@cleanup/remove-redundant-files#egg=osdag-core
     - -e .

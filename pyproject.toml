@@ -42,11 +42,13 @@ classifiers = [
 
 # Runtime dependencies
 dependencies = [
-  "osdagbridge-core>=1.0.0",
-  "PySide6>=6.5.0,<=6.9.3",
+  "PySide6",
   "navcube",
   "pyyaml",
   "openpyxl",
+  "matplotlib",
+  "numpy",
+  "pandas",
 ]
 
 [project.optional-dependencies]
@@ -64,10 +66,17 @@ test = [
 [tool.setuptools]
 package-dir = {"" = "src"}
 
+
 [tool.setuptools.packages.find]
 where = ["src"]
+include = [
+  "osdagbridge_desktop*"
+]
 
 # Entry points
 [project.scripts]
 osdagbridge = "osdagbridge_desktop.__main__:main"
 osdagbridge-desktop = "osdagbridge_desktop.__main__:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
