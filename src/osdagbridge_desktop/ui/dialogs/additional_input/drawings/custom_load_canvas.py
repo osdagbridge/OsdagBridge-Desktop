@@ -1,3 +1,24 @@
+import sys
+import math
+
+from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtWidgets import (
+    QApplication,
+    QGraphicsView,
+    QGraphicsScene,
+    QGraphicsRectItem,
+    QGraphicsTextItem,
+    QGraphicsPolygonItem,
+)
+from PySide6.QtGui import (
+    QPen,
+    QBrush,
+    QColor,
+    QFont,
+    QPolygonF,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
@@ -7,7 +28,7 @@ from PySide6.QtWidgets import (
     QGraphicsSimpleTextItem,
 )
 from PySide6.QtGui import QPen, QBrush, QColor, QPolygonF, QPainter, QFont
-from PySide6.QtCore import Qt, QPointF, QRectF, QTimer
+from PySide6.QtCore import Qt, QPointF, QRectF
 
 _PALETTE = {
     "background": "#f5f7f9",
@@ -41,67 +62,836 @@ _SUPPORT_H = 40.0
 _LINE_ARROW_DIST = 60.0
 
 
-class CustomLoadCanvas(QGraphicsView):
+class BridgePlanCanvas(QGraphicsView):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._scene = QGraphicsScene(self)
-        self.setScene(self._scene)
-        self.setRenderHint(QPainter.Antialiasing)
-        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self._first_render = True
 
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setObjectName("custom_load_canvas")
+        self.scene = QGraphicsScene(self)
+        self.setScene(self.scene)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setBackgroundBrush(QColor("#ffffff"))
 
-        self._load_data = None
-        self._bridge_width = 10.0
-        self._span_length = 20.0
-        self._view = "cross_section"
-        self._last_bw = 0.0
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setWindowTitle("Custom Load - Bridge CAD")
 
-        self.setStyleSheet("background-color: transparent; border: none;")
-        self.setAlignment(Qt.AlignCenter)
-        self._updating = False
+        self.geometry = {
+            "span_length": 23.5,
+            "top_footpath_width": 1.5,
+            "carriageway_width": 6.5,
+            "bottom_footpath_width": 1.5,
+            "number_of_panels": 10,
+            "footpath_mode": "NONE",
+            "number_of_girders": 4,
+            "girder_spacing": 2.25,
+            "median_enabled": False,
+            "median_width": 0.0,
+            "median_height": 0.0,
+            "skew_angle": 0.0,
+            "median_type": "",
+            "crash_barrier_type": "",
+            "crash_barrier_height": 0.0,
+            "crash_barrier_width": 0.0,
+            "railing_type": "",
+            "railing_height": 0.0,
+            "railing_width": 0.0,
+        }
 
-    def set_load_data(self, data, bridge_width=10.0, span_length=20.0):
-        self._load_data = data
-        self._bridge_width = bridge_width if bridge_width > 0 else 10.0
-        self._span_length = span_length if span_length > 0 else 20.0
+        self.draw_bridge_deck()
 
-        phys_len = self._bridge_width if self._view == "cross_section" else self._span_length
-        bw = max(phys_len, 1.0)
+    # --------------------------------------------------
+    # Helper functions
+    # --------------------------------------------------
 
-        significant_change = abs(bw - self._last_bw) / bw > 0.01 if self._last_bw > 0 else True
+    def add_text(self, x, y, text, size=12, bold=False):
+        item = QGraphicsTextItem(str(text))
+        font = QFont("Arial", size)
+        font.setBold(bold)
+        item.setFont(font)
+        item.setDefaultTextColor(QColor("#20252b"))
+        item.setPos(x, y)
+        self.scene.addItem(item)
+        return item
 
-        self.draw_scene(fit_view=(self._first_render or significant_change))
+    def add_line(self, x1, y1, x2, y2, color="#65717d", width=2, z_value=0):
+        pen = QPen(QColor(color), width)
+        pen.setCosmetic(True)
+        item = self.scene.addLine(x1, y1, x2, y2, pen)
+        item.setZValue(z_value)
+        return item
 
-        self._first_render = False
-        self._last_bw = bw
+    def add_rect(self, x, y, width, height, fill, outline="#65717d", z_value=0):
+        pen = QPen(QColor(outline), 1.5)
+        pen.setCosmetic(True)
+        item = QGraphicsRectItem(QRectF(x, y, width, height))
+        item.setPen(pen)
+        item.setBrush(QBrush(QColor(fill)))
+        item.setZValue(z_value)
+        self.scene.addItem(item)
+        return item
 
-    def set_view(self, view_mode):
-        mode_changed = (self._view != view_mode)
-        self._view = view_mode
-        self.draw_scene(fit_view=mode_changed)
+    def add_polygon(self, points, fill, outline="#65717d", z_value=0):
+        pen = QPen(QColor(outline), 1.5)
+        item = QGraphicsPolygonItem(QPolygonF(points))
+        item.setPen(pen)
+        item.setBrush(QBrush(QColor(fill)))
+        item.setZValue(z_value)
+        self.scene.addItem(item)
+        return item
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        QTimer.singleShot(50, lambda: self.draw_scene(fit_view=True))
+    def add_arrowhead(self, x, y, direction, color="#303943"):
+        if direction == "left":
+            points = [QPointF(x, y), QPointF(x + 10, y - 5), QPointF(x + 10, y + 5)]
+        elif direction == "right":
+            points = [QPointF(x, y), QPointF(x - 10, y - 5), QPointF(x - 10, y + 5)]
+        elif direction == "up":
+            points = [QPointF(x, y), QPointF(x - 5, y + 10), QPointF(x + 5, y + 10)]
+        else:
+            points = [QPointF(x, y), QPointF(x - 5, y - 10), QPointF(x + 5, y - 10)]
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.draw_scene()
+        item = QGraphicsPolygonItem(QPolygonF(points))
+        item.setPen(QPen(QColor(color), 1))
+        item.setBrush(QBrush(QColor(color)))
+        self.scene.addItem(item)
+        return item
+
+    def add_cad_legend(
+        self, x, y,
+        crash_barrier_type="",
+        crash_barrier_width=0.0,
+        crash_barrier_height=0.0,
+        railing_type="",
+        railing_width=0.0,
+        railing_height=0.0,
+        show_railing=False,
+    ):
+        """Draw a CAD legend for enabled crash barrier and railing."""
+
+        show_crash_barrier = crash_barrier_width > 0
+        show_railing = show_railing and railing_width > 0
+
+        if not show_crash_barrier and not show_railing:
+            return
+
+        legend_width = 460
+        title_height = 28
+        row_height = 60
+
+        number_of_items = int(show_crash_barrier) + int(show_railing)
+        legend_height = title_height + (number_of_items * row_height) + 10
+
+        legend_box = QGraphicsRectItem(
+            QRectF(x, y, legend_width, legend_height)
+        )
+        legend_box.setPen(QPen(QColor("#65717d"), 1))
+        legend_box.setBrush(QBrush(QColor("#ffffff")))
+        legend_box.setZValue(10)
+        self.scene.addItem(legend_box)
+
+        legend_title = self.add_text(x + 10, y + 4, "LEGEND", 11, True)
+        legend_title.setZValue(12)
+
+        current_y = y + title_height
+
+        # Crash Barrier legend item
+        if show_crash_barrier:
+
+            crash_barrier_swatch = QGraphicsRectItem(
+                QRectF(x + 10, current_y + 8, 28, 10)
+            )
+            crash_barrier_swatch.setPen(
+                QPen(QColor("#b0b0b0"), 0.8)
+            )
+            crash_barrier_swatch.setBrush(
+                QBrush(QColor("#b0b0b0"))
+            )
+            crash_barrier_swatch.setZValue(11)
+            self.scene.addItem(crash_barrier_swatch)
+
+            crash_barrier_label = self.add_text(
+                x + 48, current_y, "Crash Barrier", 11, True
+            )
+            crash_barrier_label.setZValue(12)
+
+            crash_barrier_details = self.add_text(
+                x + 48, current_y + 17,
+                f"Type: {crash_barrier_type or 'N/A'} | "
+                f"W: {crash_barrier_width:.2f} m | "
+                f"H: {crash_barrier_height:.2f} m",
+                10
+            )
+            crash_barrier_details.setTextWidth(legend_width - 60)
+            crash_barrier_details.setZValue(12)
+
+            current_y += row_height
+
+        # Railing legend item - only when footpath and railing are enabled
+        if show_railing:
+
+            railing_swatch = QGraphicsRectItem(
+                QRectF(x + 10, current_y + 8, 28, 10)
+            )
+            railing_swatch.setPen(
+                QPen(QColor("#aeb4ba"), 0.8)
+            )
+            railing_swatch.setBrush(
+                QBrush(QColor("#d4d4d4"))
+            )
+            railing_swatch.setZValue(11)
+            self.scene.addItem(railing_swatch)
+
+            railing_label = self.add_text(
+                x + 48, current_y, "Railing", 11, True
+            )
+            railing_label.setZValue(12)
+
+            railing_details = self.add_text(
+                x + 48, current_y + 17,
+                f"Type: {railing_type or 'N/A'} | "
+                f"W: {railing_width:.2f} m | "
+                f"H: {railing_height:.2f} m",
+                10
+            )
+            railing_details.setTextWidth(legend_width - 60)
+            railing_details.setZValue(12)
+    # --------------------------------------------------
+    # Skew transformation (plan view)
+    # --------------------------------------------------
+
+    def _skew_x(self, x, y, y_ref, skew_angle):
+        """Shift x according to transverse y-offset and bridge skew angle."""
+        return x + (y - y_ref) * math.tan(math.radians(skew_angle))
+
+    def add_skewed_band(self, x0, y_top, span, band_height, fill,
+                        outline="transparent", z_value=0, y_ref=None):
+        """Draw a longitudinal strip whose transverse end edges are skewed."""
+        angle = float(self.geometry.get("skew_angle", 0.0))
+        if y_ref is None:
+            y_ref = y_top
+        x_top_left = self._skew_x(x0, y_top, y_ref, angle)
+        x_top_right = x_top_left + span
+        x_bottom_left = self._skew_x(x0, y_top + band_height, y_ref, angle)
+        x_bottom_right = x_bottom_left + span
+
+        return self.add_polygon(
+            [
+                QPointF(x_top_left, y_top),
+                QPointF(x_top_right, y_top),
+                QPointF(x_bottom_right, y_top + band_height),
+                QPointF(x_bottom_left, y_top + band_height),
+            ],
+            fill,
+            outline,
+            z_value,
+        )
+
+    def add_skewed_transverse(self, x, y_top, y_bottom, color, width=2, z_value=0):
+        """Draw transverse member at one panel station with skew."""
+        angle = float(self.geometry.get("skew_angle", 0.0))
+        x_top = self._skew_x(x, y_top, y_top, angle)
+        x_bottom = self._skew_x(x, y_bottom, y_top, angle)
+        return self.add_line(x_top, y_top, x_bottom, y_bottom, color, width, z_value)
+
+    def add_crash_barrier_pair(
+        self, x0, span, center_y, drawing_width, y_ref, skew_angle,line_color="#65717d", fill_color="#b0b0b0",
+    ):
+        """Draw a two-line longitudinal band (crash barrier or railing)."""
+        if drawing_width <= 0:
+            return
+
+        line_1_y = center_y - drawing_width / 2
+        line_2_y = center_y + drawing_width / 2
+        barrier_color = line_color
+
+        # Light-grey infill between the two longitudinal lines.
+        # The polygon follows the bridge skew at both ends.
+        x1_left = self._skew_x(x0, line_1_y, y_ref, skew_angle)
+        x1_right = self._skew_x(x0 + span, line_1_y, y_ref, skew_angle)
+        x2_left = self._skew_x(x0, line_2_y, y_ref, skew_angle)
+        x2_right = self._skew_x(x0 + span, line_2_y, y_ref, skew_angle)
+
+        self.add_polygon(
+            [
+                QPointF(x1_left, line_1_y),
+                QPointF(x1_right, line_1_y),
+                QPointF(x2_right, line_2_y),
+                QPointF(x2_left, line_2_y),
+            ],
+            fill_color,
+            fill_color,
+            z_value=2.8,
+        )
+
+        self.add_line(
+            self._skew_x(x0, line_1_y, y_ref, skew_angle),
+            line_1_y,
+            self._skew_x(x0 + span, line_1_y, y_ref, skew_angle),
+            line_1_y,
+            barrier_color,
+            2,
+            z_value=3,
+        )
+        self.add_line(
+            self._skew_x(x0, line_2_y, y_ref, skew_angle),
+            line_2_y,
+            self._skew_x(x0 + span, line_2_y, y_ref, skew_angle),
+            line_2_y,
+            barrier_color,
+            2,
+            z_value=3,
+        )
+
+    # --------------------------------------------------
+    # Update bridge geometry
+    # --------------------------------------------------
+
+    def update_geometry(
+        self,
+        span_length=None,
+        top_footpath_width=None,
+        carriageway_width=None,
+        bottom_footpath_width=None,
+        number_of_panels=None,
+        footpath_mode=None,
+        number_of_girders=None,
+        girder_spacing=None,
+        median_enabled=None,
+        median_width=None,
+        median_height=None,
+        skew_angle=None,
+        median_type=None,
+        crash_barrier_type=None,
+        crash_barrier_height=None,
+        crash_barrier_width=None,
+        **additional_geometry,
+    ):
+        updates = {
+            "span_length": span_length,
+            "top_footpath_width": top_footpath_width,
+            "carriageway_width": carriageway_width,
+            "bottom_footpath_width": bottom_footpath_width,
+            "number_of_panels": number_of_panels,
+            "number_of_girders": number_of_girders,
+            "girder_spacing": girder_spacing,
+            "median_width": median_width,
+            "median_height": median_height,
+            "skew_angle": skew_angle,
+            "crash_barrier_height": crash_barrier_height,
+            "crash_barrier_width": crash_barrier_width,
+        }
+
+        integer_keys = ("number_of_panels", "number_of_girders")
+        zero_allowed_keys = (
+            "top_footpath_width",
+            "bottom_footpath_width",
+            "median_width",
+            "median_height",
+            "crash_barrier_height",
+            "crash_barrier_width",
+        )
+        signed_keys = ("skew_angle",)
+
+        for key, value in updates.items():
+            if value is None:
+                continue
+
+            if key in integer_keys:
+                if isinstance(value, bool):
+                    raise ValueError(f"{key} must be a positive integer.")
+                try:
+                    integer_value = int(value)
+                    numeric_value = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    raise ValueError(f"{key} must be a positive integer.")
+                if integer_value != numeric_value or integer_value < 1:
+                    raise ValueError(f"{key} must be a positive integer.")
+                self.geometry[key] = integer_value
+                continue
+
+            try:
+                numeric_value = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"{key} must be a valid number.")
+
+            if not math.isfinite(numeric_value):
+                raise ValueError(f"{key} must be a finite number.")
+
+            if key not in signed_keys and numeric_value < 0:
+                raise ValueError(f"{key} must be a valid non-negative number.")
+
+            if key not in zero_allowed_keys and key not in signed_keys and numeric_value <= 0:
+                raise ValueError(f"{key} must be greater than zero.")
+
+            self.geometry[key] = numeric_value
+
+        if footpath_mode is not None:
+            if not isinstance(footpath_mode, str):
+                raise ValueError("Footpath mode must be NONE, SINGLE or BOTH.")
+            footpath_mode = footpath_mode.upper().strip()
+            if footpath_mode not in ("NONE", "SINGLE", "BOTH"):
+                raise ValueError("Footpath mode must be NONE, SINGLE or BOTH.")
+            self.geometry["footpath_mode"] = footpath_mode
+
+        if median_enabled is not None:
+            if isinstance(median_enabled, str):
+                median_enabled = median_enabled.strip().lower() in ("yes", "true", "1")
+            self.geometry["median_enabled"] = bool(median_enabled)
+
+        if median_type is not None:
+            self.geometry["median_type"] = str(median_type)
+
+        if crash_barrier_type is not None:
+            self.geometry["crash_barrier_type"] = str(crash_barrier_type)
+
+        for key, value in additional_geometry.items():
+            if value is not None:
+                self.geometry[key] = value
+
+        self.draw_bridge_deck()
+
+    # --------------------------------------------------
+    # Draw bridge deck
+    # --------------------------------------------------
+
+    def draw_bridge_deck(self):
+        self.scene.clear()
+
+        x0 = 100
+        y0 = 60
+
+        span_length = self.geometry["span_length"]
+        top_footpath_width = self.geometry["top_footpath_width"]
+        carriageway_width = self.geometry["carriageway_width"]
+        bottom_footpath_width = self.geometry["bottom_footpath_width"]
+        number_of_panels = self.geometry["number_of_panels"]
+        number_of_girders = self.geometry["number_of_girders"]
+        girder_spacing = self.geometry["girder_spacing"]
+        footpath_mode = self.geometry["footpath_mode"]
+        median_enabled = self.geometry["median_enabled"]
+        median_width = self.geometry["median_width"]
+        skew_angle = float(self.geometry.get("skew_angle", 0.0))
+
+        if footpath_mode == "NONE":
+            effective_top_width = 0
+            effective_bottom_width = 0
+        elif footpath_mode == "SINGLE":
+            effective_top_width = top_footpath_width
+            effective_bottom_width = 0
+        else:
+            effective_top_width = top_footpath_width
+            effective_bottom_width = bottom_footpath_width
+
+        total_model_width = effective_top_width + carriageway_width + effective_bottom_width
+        if total_model_width <= 0:
+            raise ValueError("Overall bridge width must be greater than zero.")
+
+        span = 900
+        total_width = 240
+
+        top_footpath_height = (effective_top_width / total_model_width) * total_width
+        carriageway_height = (carriageway_width / total_model_width) * total_width
+        bottom_footpath_height = (effective_bottom_width / total_model_width) * total_width
+
+        top_footpath_y = y0
+        carriageway_y = top_footpath_y + top_footpath_height
+        bottom_footpath_y = carriageway_y + carriageway_height
+
+        bridge_bottom = y0 + total_width
+
+        footpath_color = "#e8e8e8"
+        carriageway_color = "#f5f5f5"
+        structural_color = "#77838f"
+        girder_color = "#263746"
+
+        # Deck and longitudinal strips use a polygon with skewed transverse ends.
+        self.add_skewed_band(x0, y0, span, total_width, "#ffffff", structural_color, 0)
+
+        if effective_top_width > 0:
+            self.add_skewed_band(
+                x0, top_footpath_y, span, top_footpath_height,
+                footpath_color, "transparent", 0, y_ref=y0
+            )
+
+        self.add_skewed_band(
+            x0, carriageway_y, span, carriageway_height,
+            carriageway_color, "transparent", 0, y_ref=y0
+        )
+
+        if effective_bottom_width > 0:
+            self.add_skewed_band(
+                x0, bottom_footpath_y, span, bottom_footpath_height,
+                footpath_color, "transparent", 0, y_ref=y0
+            )
+
+        # Median and crash barriers.
+        # Median case: draw the barrier in the median.
+        # Footpath case: draw it on the carriageway-facing (inner) edge
+        # of each existing footpath.
+        # No-footpath/no-median case: draw barriers at BOTH outer edges
+        # of the carriageway, as confirmed by the bridge design instruction.
+        crash_barrier_width = float(
+            self.geometry.get("crash_barrier_width", 0.0)
+        )
+        crash_barrier_height = float(
+            self.geometry.get("crash_barrier_height", 0.0)
+        )
+        crash_barrier_type = str(
+            self.geometry.get("crash_barrier_type", "")
+        )
+
+        barrier_spacing_drawing = (
+            (crash_barrier_width / total_model_width) * total_width
+            if crash_barrier_width > 0 else 0.0
+        )
+        if median_enabled and median_width > 0:
+            median_height_drawing = (median_width / total_model_width) * total_width
+            median_y = carriageway_y + (carriageway_height - median_height_drawing) / 2
+
+            # Draw a light concrete-grey median, then overlay a subtle
+            # diagonal hatch. Both polygons use the same skewed outline so
+            # the texture stays clipped to the median band.
+            median_top_left = self._skew_x(x0, median_y, y0, skew_angle)
+            median_top_right = median_top_left + span
+            median_bottom_left = self._skew_x(
+                x0, median_y + median_height_drawing, y0, skew_angle
+            )
+            median_bottom_right = median_bottom_left + span
+            median_points = QPolygonF([
+                QPointF(median_top_left, median_y),
+                QPointF(median_top_right, median_y),
+                QPointF(median_bottom_right, median_y + median_height_drawing),
+                QPointF(median_bottom_left, median_y + median_height_drawing),
+            ])
+
+            median_item = QGraphicsPolygonItem(median_points)
+            median_item.setPen(QPen(QColor("#a0a0a0"), 1))
+            median_item.setBrush(QBrush(QColor("#d1d1d1")))
+            median_item.setZValue(0.2)
+            median_item.setToolTip("Median")
+            self.scene.addItem(median_item)
+
+            # Subtle aggregate-like concrete texture (small grey speckles),
+            # tiled inside the skewed median polygon without changing its outline.
+            texture_tile = QPixmap(24, 16)
+            texture_tile.fill(QColor("#d1d1d1"))
+            texture_painter = QPainter(texture_tile)
+            texture_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            speckles = [
+                (2, 3, 1, "#a9a9a9"), (7, 1, 1, "#b8b8b8"),
+                (13, 5, 2, "#b0b0b0"), (20, 2, 1, "#9f9f9f"),
+                (4, 11, 2, "#b5b5b5"), (10, 9, 1, "#a4a4a4"),
+                (17, 13, 1, "#b0b0b0"), (22, 8, 2, "#bcbcbc"),
+                (14, 14, 1, "#a8a8a8"), (1, 7, 1, "#c0c0c0"),
+            ]
+            for sx, sy, radius, speckle_color in speckles:
+                texture_painter.setPen(Qt.PenStyle.NoPen)
+                texture_painter.setBrush(QBrush(QColor(speckle_color)))
+                texture_painter.drawEllipse(QPointF(sx, sy), radius, radius)
+            texture_painter.end()
+
+            median_texture = QGraphicsPolygonItem(median_points)
+            median_texture.setPen(QPen(Qt.PenStyle.NoPen))
+            median_texture.setBrush(QBrush(texture_tile))
+            median_texture.setZValue(0.25)
+            median_texture.setToolTip("Median")
+            self.scene.addItem(median_texture)
+
+            if barrier_spacing_drawing > 0:
+                top_barrier_center = carriageway_y + barrier_spacing_drawing / 2
+
+                bottom_barrier_center = (
+                    carriageway_y + carriageway_height
+                    - barrier_spacing_drawing / 2
+                )
+
+                self.add_crash_barrier_pair(
+                    x0, span, top_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
+
+                self.add_crash_barrier_pair(
+                    x0, span, bottom_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
+
+        # Footpath-side barriers sit at the inner edge of the footpath.
+        # The two-line representation is offset into the footpath, not
+        # across the carriageway/footpath boundary.
+        elif barrier_spacing_drawing > 0 and footpath_mode != "NONE":
+            if effective_top_width > 0:
+                top_barrier_center = carriageway_y - barrier_spacing_drawing / 2
+
+                self.add_crash_barrier_pair(
+                    x0, span, top_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
+
+            if effective_bottom_width > 0:
+                bottom_barrier_center = bottom_footpath_y + barrier_spacing_drawing / 2
+
+                self.add_crash_barrier_pair(
+                    x0, span, bottom_barrier_center, barrier_spacing_drawing,
+                    y0, skew_angle
+                )
+        # No footpath and no median: crash barriers at both outer edges
+        # of the carriageway.
+        elif (
+            barrier_spacing_drawing > 0
+            and footpath_mode == "NONE"
+            and not median_enabled
+        ):
+            top_edge_center = carriageway_y + barrier_spacing_drawing / 2
+            bottom_edge_center = bottom_footpath_y - barrier_spacing_drawing / 2
+
+            self.add_crash_barrier_pair(
+                x0, span, top_edge_center, barrier_spacing_drawing,
+                y0, skew_angle
+            )
+            self.add_crash_barrier_pair(
+                x0, span, bottom_edge_center, barrier_spacing_drawing,
+                y0, skew_angle
+            )
+
+        # Railing is installed only when a footpath exists. It sits at the
+        # OUTER edge of each footpath, opposite the crash barrier at the inner
+        # (carriageway-facing) edge. Width controls the visible two-line band;
+        # height is shown in the annotation because this is a plan view.
+        railing_width = float(self.geometry.get("railing_width", 0.0) or 0.0)
+        railing_height = float(self.geometry.get("railing_height", 0.0) or 0.0)
+        railing_type = str(self.geometry.get("railing_type", ""))
+
+        railing_spacing_drawing = (
+            (railing_width / total_model_width) * total_width
+            if railing_width > 0 else 0.0
+        )
+        railing_label = (
+            f"Railing ({railing_type}): "
+            f"W {railing_width:.2f} m, H {railing_height:.2f} m"
+        )
+
+        if railing_spacing_drawing > 0 and footpath_mode != "NONE":
+                if effective_top_width > 0:
+                    top_railing_center = top_footpath_y + railing_spacing_drawing / 2
+
+                    self.add_crash_barrier_pair(
+                        x0, span, top_railing_center, railing_spacing_drawing,
+                        y0, skew_angle,
+                        line_color="#aeb4ba",
+                        fill_color="#d4d4d4"
+                    )
+
+                if effective_bottom_width > 0:
+                    bottom_outer_edge = bottom_footpath_y + bottom_footpath_height
+                    bottom_railing_center = bottom_outer_edge - railing_spacing_drawing / 2
+
+                    self.add_crash_barrier_pair(
+                        x0, span, bottom_railing_center, railing_spacing_drawing,
+                        y0, skew_angle,
+                        line_color="#aeb4ba",
+                        fill_color="#d4d4d4"
+                    )
+        # CAD Legend
+        # Railing is shown only when a footpath exists and railing is enabled.
+        railing_enabled_for_legend = (
+            footpath_mode != "NONE"
+            and railing_width > 0
+        )
+
+        if crash_barrier_width > 0 or railing_enabled_for_legend:
+            self.add_cad_legend(
+                x0 + span * 0.60,
+                bridge_bottom + 105,
+                crash_barrier_type,
+                crash_barrier_width,
+                crash_barrier_height,
+                railing_type,
+                railing_width,
+                railing_height,
+                show_railing=railing_enabled_for_legend,
+            )
+        # Dynamic longitudinal girders. These remain parallel to the bridge axis.
+        girder_spacing_drawing = (girder_spacing / total_model_width) * total_width
+        total_girder_distance = (number_of_girders - 1) * girder_spacing_drawing
+        if total_girder_distance > total_width:
+            warning = self.add_text(
+                x0, bridge_bottom + 35,
+                "Warning: Girder spacing reduced in preview to fit the deck.",
+                10, True,
+            )
+            warning.setDefaultTextColor(QColor("#c62828"))
+
+            # Fit the girder layout inside the drawing width
+            # so the remaining CAD annotations can be drawn.
+            girder_spacing_drawing = (
+                total_width / (number_of_girders - 1)
+            )
+
+            total_girder_distance = total_width
+
+        first_girder_y = y0 + (total_width - total_girder_distance) / 2
+
+        for i in range(number_of_girders):
+            girder_y = first_girder_y + i * girder_spacing_drawing
+            # Longitudinal girders are drawn straight in the bridge axis direction.
+            self.add_line(
+                self._skew_x(x0, girder_y, y0, skew_angle),
+                girder_y,
+                self._skew_x(x0 + span, girder_y, y0, skew_angle),
+                girder_y,
+                girder_color,
+                4,
+                z_value=0.5,
+            )
+
+        # Transverse members and panel station lines are skewed.
+        panel_spacing = span / number_of_panels
+
+        for i in range(number_of_panels + 1):
+            x = x0 + i * panel_spacing
+            self.add_skewed_transverse(
+                x, y0, bridge_bottom, structural_color, 2, 1
+            )
+
+        # Panel station markings at skewed deck bottom edge.
+        for i in range(number_of_panels + 1):
+            x = x0 + i * span / number_of_panels
+            station = round(i * span_length / number_of_panels)
+            x_bottom = self._skew_x(x, bridge_bottom, y0, skew_angle)
+
+            self.add_line(
+                x_bottom,
+                bridge_bottom,
+                self._skew_x(x, bridge_bottom + 6, y0, skew_angle),
+                bridge_bottom + 6,
+                "#303943",
+                1,
+            )
+
+            if i != 0:
+                station_label = self.add_text(0, 0, f"{station:,}", 8)
+                station_label.setPos(
+                    x_bottom - station_label.boundingRect().width() / 2,
+                    bridge_bottom + 8,
+                )
+
+        # Outer deck outline is a polygon (not a rectangle).
+        x_top_left = self._skew_x(x0, y0, y0, skew_angle)
+        x_top_right = x_top_left + span
+        x_bottom_left = self._skew_x(x0, bridge_bottom, y0, skew_angle)
+        x_bottom_right = x_bottom_left + span
+
+        self.add_polygon(
+            [
+                QPointF(x_top_left, y0),
+                QPointF(x_top_right, y0),
+                QPointF(x_bottom_right, bridge_bottom),
+                QPointF(x_bottom_left, bridge_bottom),
+            ],
+            "transparent",
+            "#596573",
+            2,
+        )
+
+        # Span dimension (kept horizontal, as a drawing annotation).
+        dimension_y = bridge_bottom + 48
+        self.add_line(x0, dimension_y, x0 + span, dimension_y, "#303943", 1.5)
+        self.add_line(x0, dimension_y - 12, x0, dimension_y + 12, "#303943", 1)
+        self.add_line(x0 + span, dimension_y - 12, x0 + span, dimension_y + 12, "#303943", 1)
+        self.add_arrowhead(x0, dimension_y, "left")
+        self.add_arrowhead(x0 + span, dimension_y, "right")
+
+        span_label = self.add_text(
+            0, dimension_y + 8,
+            f"Span Length of Girder: {span_length:,.2f} m",
+            13,
+        )
+        span_label.setPos(
+            x0 + span / 2 - span_label.boundingRect().width() / 2,
+            dimension_y + 8,
+        )
+
+        # Section width dimensions and labels are retained in the original style.
+        dimension_x = x0 + span + 35
+        extension_end = dimension_x + 8
+        label_x = dimension_x + 18
+        sections = []
+
+        if effective_top_width > 0:
+            sections.append(("Footpath", effective_top_width, top_footpath_y, carriageway_y))
+
+        sections.append(("Carriageway", carriageway_width, carriageway_y, bottom_footpath_y))
+
+        if effective_bottom_width > 0:
+            sections.append(("Footpath", effective_bottom_width, bottom_footpath_y, bridge_bottom))
+
+        for name, actual_width, y1, y2 in sections:
+            x_end_y1 = self._skew_x(x0 + span, y1, y0, skew_angle)
+            x_end_y2 = self._skew_x(x0 + span, y2, y0, skew_angle)
+
+            self.add_line(x_end_y1, y1, extension_end, y1, "#596573", 1)
+            self.add_line(x_end_y2, y2, extension_end, y2, "#596573", 1)
+
+            self.add_line(dimension_x, y1, dimension_x, y2, "#303943", 1.3)
+            self.add_arrowhead(dimension_x, y1, "down")
+            self.add_arrowhead(dimension_x, y2, "up")
+            self.add_text(label_x, (y1 + y2) / 2 - 9, f"{name}: {actual_width:,.2f} m", 10)
+
+        # Overall bridge width dimension.
+        dimension_x = x0 - 35
+        x_left_top = self._skew_x(x0, y0, y0, skew_angle)
+        x_left_bottom = self._skew_x(x0, bridge_bottom, y0, skew_angle)
+
+        self.add_line(dimension_x, y0, dimension_x, bridge_bottom, "#303943", 1.5)
+        self.add_arrowhead(dimension_x, y0, "up")
+        self.add_arrowhead(dimension_x, bridge_bottom, "down")
+        self.add_line(dimension_x - 12, y0, dimension_x + 12, y0, "#303943", 1)
+        self.add_line(dimension_x - 12, bridge_bottom, dimension_x + 12, bridge_bottom, "#303943", 1)
+
+        width_label = self.add_text(0, 0, f"Overall Bridge Width: {total_model_width:,.2f} m", 11)
+        width_label.setRotation(-90)
+        width_label.setPos(5, y0 + total_width / 2 + 75)
+
+        # Girder information.
+        self.add_text(x0, y0 - 25, f"Number of Girders: {number_of_girders}", 10, True)
+        self.add_text(x0 + 220, y0 - 25, f"Girder Spacing: {girder_spacing:,.2f} m", 10, True)
+
+        # Origin.
+        self.add_text(x0 - 45, bridge_bottom + 5, "(0, 0)", 12, True)
+
+        # Coordinate axes.
+        axis_x = 45
+        axis_y = 505
+        self.add_line(axis_x, axis_y, axis_x + 55, axis_y, "#303943", 2)
+        self.add_line(axis_x, axis_y, axis_x, axis_y - 55, "#303943", 2)
+        self.add_arrowhead(axis_x + 55, axis_y, "right")
+        self.add_arrowhead(axis_x, axis_y - 55, "up")
+        self.add_text(axis_x + 62, axis_y - 10, "X", 12, True)
+        self.add_text(axis_x - 8, axis_y - 80, "Z", 12, True)
+
+        # Keep the CAD drawing fit independent of the legend's size/position.
+        # This prevents the compact legend from scaling the bridge CAD smaller.
+        cad_fit_rect = QRectF(0, 0, x0 + span + 220, axis_y + 100)
+        scene_bounds = self.scene.itemsBoundingRect().adjusted(-40, -40, 40, 40)
+        self.scene.setSceneRect(scene_bounds)
+        self._cad_fit_rect = cad_fit_rect
+        self.fitInView(self._cad_fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
+
+
+    # --------------------------------------------------
+    # Zoom controls
+    # --------------------------------------------------
 
     def zoom_in(self):
-        self.scale(1.5, 1.5)
+        self.scale(1.2, 1.2)
 
     def zoom_out(self):
-        self.scale(1 / 1.5, 1 / 1.5)
+        self.scale(1 / 1.2, 1 / 1.2)
 
     def reset_view(self):
-        self.draw_scene(fit_view=True)
+        fit_rect = getattr(self, "_cad_fit_rect", self.sceneRect())
+        self.fitInView(fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
 
     def wheelEvent(self, event):
         if event.angleDelta().y() > 0:
@@ -110,281 +900,23 @@ class CustomLoadCanvas(QGraphicsView):
             self.zoom_out()
         event.accept()
 
-    def draw_dimension_line(self, px1, px2, text, y_pos):
-        pen_dash = QPen(QColor(_PALETTE["text"]), 3, Qt.DashLine)
-        pen_solid = QPen(QColor(_PALETTE["text"]), 3, Qt.SolidLine)
+    # --------------------------------------------------
+    # Resize event
+    # --------------------------------------------------
 
-        line = QGraphicsLineItem(px1, y_pos, px2, y_pos)
-        line.setPen(pen_dash)
-        self._scene.addItem(line)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        fit_rect = getattr(self, "_cad_fit_rect", self.sceneRect())
+        self.fitInView(fit_rect, Qt.AspectRatioMode.KeepAspectRatio)
 
-        for px in (px1, px2):
-            tick = QGraphicsLineItem(px, y_pos - 10, px, y_pos + 10)
-            tick.setPen(pen_solid)
-            self._scene.addItem(tick)
 
-        if text:
-            font = QFont("Arial", 18)
-            txt = QGraphicsSimpleTextItem(text)
-            txt.setFont(font)
-            txt.setBrush(QBrush(QColor(_PALETTE["text"])))
+# ------------------------------------------------------
+# Standalone testing
+# ------------------------------------------------------
 
-            txt_w = txt.boundingRect().width()
-            txt_h = txt.boundingRect().height()
-            cx = (px1 + px2) / 2
-
-            bg_rect = QGraphicsRectItem(cx - txt_w / 2 - 8, y_pos - txt_h / 2 - 4, txt_w + 16, txt_h + 8)
-            bg_rect.setBrush(QBrush(QColor(_PALETTE["white"])))
-            bg_rect.setPen(QPen(Qt.NoPen))
-            bg_rect.setZValue(1)
-            self._scene.addItem(bg_rect)
-
-            txt.setPos(cx - txt_w / 2, y_pos - txt_h / 2)
-            txt.setZValue(2)
-            self._scene.addItem(txt)
-
-    def draw_scene(self, fit_view=False):
-        if getattr(self, "_updating", False):
-            return
-        self._updating = True
-
-        try:
-            self._scene.clear()
-            self._scene.setBackgroundBrush(QColor(_PALETTE["background"]))
-
-            w, h = _W, _H
-
-            if not self._load_data:
-                self._zoom_empty(w, h)
-                return
-
-            load_type = self._load_data.get("type", "").lower()
-            if load_type not in ("point", "line", "area"):
-                self._zoom_empty(w, h)
-                return
-
-            phys_len = (
-                self._bridge_width if self._view == "cross_section" else self._span_length
-            )
-            bw = max(phys_len, 1.0)
-
-            if self._view == "cross_section":
-                x1 = float(self._load_data.get("dist_left_start", 0.0))
-                x2 = float(self._load_data.get("dist_left_end", 0.0))
-            else:
-                x1 = float(self._load_data.get("dist_bear_start", 0.0))
-                x2 = float(self._load_data.get("dist_bear_end", 0.0))
-
-            x1 = max(0.0, min(x1, bw))
-            x2 = max(0.0, min(x2, bw))
-            if x1 > x2:
-                x1, x2 = x2, x1
-
-            if load_type == "area" and abs(x2 - x1) < 0.1:
-                x2 = x1 + 0.1
-
-            deck_top = h / 2.0
-            deck_thick = _DECK_THICK
-            deck_bot = deck_top + deck_thick
-
-            margin = _MARGIN
-            scale_x = (w - 2 * margin) / bw
-
-            def map_x(x):
-                return margin + x * scale_x
-
-            px_left = map_x(0)
-            px_right = map_x(bw)
-            deck_w = px_right - px_left
-
-            self._draw_grid(w, h, bw, margin, scale_x, deck_bot + _GRID_Y_OFFSET)
-
-            deck_color = QColor(_PALETTE["deck"])
-            deck_pen = QColor(_PALETTE["deck_border"])
-            load_color = QColor(_PALETTE["load"])
-
-            deck_rect = QGraphicsRectItem(px_left, deck_top, deck_w, deck_thick)
-            deck_rect.setBrush(QBrush(deck_color))
-            deck_rect.setPen(QPen(deck_pen, 2))
-            deck_rect.setZValue(0)
-            self._scene.addItem(deck_rect)
-
-            if self._view == "cross_section":
-                g_w = max(20.0, deck_w * _GIRDER_WIDTH_FRAC)
-                g_h = deck_thick * _GIRDER_HEIGHT_FRAC
-                for i, label in zip(_GIRDER_POSITIONS, _GIRDER_LABELS):
-                    gx = px_left + deck_w * i - g_w / 2.0
-                    g_rect = QGraphicsRectItem(gx, deck_bot, g_w, g_h)
-                    g_rect.setBrush(QBrush(deck_color))
-                    g_rect.setPen(QPen(deck_pen, 2))
-                    g_rect.setZValue(0)
-                    self._scene.addItem(g_rect)
-
-                    lbl = QGraphicsSimpleTextItem(label)
-                    lbl.setFont(QFont("Arial", 14, QFont.Bold))
-                    lbl.setBrush(QBrush(QColor(_PALETTE["text"])))
-                    lbl.setZValue(1)
-                    lbl_h = lbl.boundingRect().height()
-                    lbl.setPos(
-                        gx + g_w / 2 - lbl.boundingRect().width() / 2,
-                        deck_bot + g_h / 2 - lbl_h / 2,
-                    )
-                    self._scene.addItem(lbl)
-            else:
-                sup_w = _SUPPORT_W
-                sup_h = _SUPPORT_H
-                for px in (px_left, px_right):
-                    poly = QPolygonF(
-                        [
-                            QPointF(px, deck_bot),
-                            QPointF(px - sup_w / 2, deck_bot + sup_h),
-                            QPointF(px + sup_w / 2, deck_bot + sup_h),
-                        ]
-                    )
-                    sup = QGraphicsPolygonItem(poly)
-                    sup.setBrush(QBrush(QColor(_PALETTE["support"])))
-                    sup.setPen(QPen(deck_pen, 2))
-                    sup.setZValue(0)
-                    self._scene.addItem(sup)
-
-            title_text = {"point": "Point Load", "line": "Line Load", "area": "Area Load"}.get(load_type, "Load")
-            title_item = QGraphicsSimpleTextItem(title_text)
-            title_item.setFont(QFont("Arial", 20, QFont.Bold))
-            title_item.setBrush(QBrush(QColor(_PALETTE["text_title"])))
-            title_item.setZValue(2)
-            title_item.setPos(w / 2.0 - title_item.boundingRect().width() / 2.0, _TITLE_Y)
-            self._scene.addItem(title_item)
-
-            y_end = deck_top
-            y_start = y_end - _ARROW_LEN
-
-            mag = self._load_data.get("magnitude", "")
-            unit = {"line": "kN/m", "area": "kN/m²"}.get(load_type, "kN")
-            mag_txt = f"{mag} {unit}" if mag else ""
-
-            def draw_arrow(x):
-                line = QGraphicsLineItem(x, y_start, x, y_end)
-                line.setPen(QPen(load_color, _ARROW_STROKE))
-                line.setZValue(1)
-                self._scene.addItem(line)
-
-                head = QGraphicsPolygonItem(
-                    QPolygonF(
-                        [
-                            QPointF(x, y_end),
-                            QPointF(x - _ARROW_HEAD_W, y_end - _ARROW_HEAD_H),
-                            QPointF(x + _ARROW_HEAD_W, y_end - _ARROW_HEAD_H),
-                        ]
-                    )
-                )
-                head.setBrush(QBrush(load_color))
-                head.setPen(QPen(Qt.NoPen))
-                head.setZValue(1)
-                self._scene.addItem(head)
-
-            def add_small_label(t, mag_text, cx):
-                combined = f"{t} = {mag_text}" if mag_text else t
-                txt = QGraphicsSimpleTextItem(combined)
-                txt.setFont(QFont("Arial", 16, QFont.Bold))
-                txt.setBrush(QBrush(load_color))
-                txt.setZValue(2)
-                txt.setPos(cx - txt.boundingRect().width() / 2, y_start - 35)
-                self._scene.addItem(txt)
-
-            px1 = map_x(x1)
-            px2 = map_x(x2)
-
-            if load_type == "point":
-                draw_arrow(px1)
-                add_small_label("P", mag_txt, px1)
-                self.draw_dimension_line(px_left, px1, f"x = {x1:.1f} m", deck_bot + _DIM_Y_OFFSET)
-
-            elif load_type == "line":
-                dist = px2 - px1
-                if dist < 40:
-                    draw_arrow((px1 + px2) / 2.0)
-                else:
-                    num_arrows = max(2, int(dist / _LINE_ARROW_DIST) + 1)
-                    for i in range(num_arrows):
-                        draw_arrow(px1 + dist * (i / (num_arrows - 1)))
-
-                    horiz = QGraphicsLineItem(px1, y_start, px2, y_start)
-                    horiz.setPen(QPen(load_color, 4))
-                    horiz.setZValue(1)
-                    self._scene.addItem(horiz)
-                add_small_label("w", mag_txt, (px1 + px2) / 2)
-                self.draw_dimension_line(px1, px2, f"x\u2081 = {x1:.1f} m to x\u2082 = {x2:.1f} m", deck_bot + _DIM_Y_OFFSET)
-
-            elif load_type == "area":
-                dist = px2 - px1
-                w_rect = max(dist, 2.0)
-                area = QGraphicsRectItem(px1, y_start, w_rect, y_end - y_start)
-                col = QColor(load_color)
-                col.setAlpha(80)
-                area.setBrush(QBrush(col))
-                if dist < 40:
-                    area.setPen(QPen(Qt.NoPen))
-                else:
-                    area.setPen(QPen(load_color, 2, Qt.DashLine))
-                area.setZValue(1)
-                self._scene.addItem(area)
-
-                if dist < 40:
-                    draw_arrow((px1 + px2) / 2.0)
-                else:
-                    num_arrows = max(2, int(dist / _LINE_ARROW_DIST) + 1)
-                    for i in range(num_arrows):
-                        draw_arrow(px1 + dist * (i / (num_arrows - 1)))
-                add_small_label("q", mag_txt, px1 + w_rect / 2.0)
-                self.draw_dimension_line(px1, px2, f"A = {x1:.1f} m \u2013 {x2:.1f} m", deck_bot + _DIM_Y_OFFSET)
-
-            rect = QRectF(0, 0, w, h)
-            self._scene.setSceneRect(rect)
-            if fit_view:
-                self.fitInView(rect, Qt.KeepAspectRatio)
-
-        finally:
-            self._updating = False
-
-    def _draw_grid(self, logical_w, logical_h, bw, margin, scale_x, axis_y):
-        grid_pen = QPen(QColor(_PALETTE["grid"]), 1, Qt.SolidLine)
-        grid_step_m = bw / 10.0
-        if grid_step_m < 0.1:
-            grid_step_m = 0.1
-
-        px_left = margin
-        px_right = margin + bw * scale_x
-
-        for i in range(11):
-            x_m = i * grid_step_m
-            px = margin + x_m * scale_x
-            line = self._scene.addLine(px, axis_y - 200, px, axis_y + 50, grid_pen)
-            line.setZValue(-1)
-
-        axis_line = QGraphicsLineItem(px_left, axis_y, px_right, axis_y)
-        axis_line.setPen(QPen(QColor(_PALETTE["text"]), 2))
-        axis_line.setZValue(0)
-        self._scene.addItem(axis_line)
-
-        tick_font = QFont("Arial", 14, QFont.Bold)
-        for i in range(11):
-            if i % 2 != 0 and i != 10:
-                continue
-            x_m = i * grid_step_m
-            px = margin + x_m * scale_x
-            tick = QGraphicsLineItem(px, axis_y - 6, px, axis_y + 6)
-            tick.setPen(QPen(QColor(_PALETTE["text"]), 2))
-            tick.setZValue(0)
-            self._scene.addItem(tick)
-
-            lbl_text = f"{x_m:g} m"
-            txt = QGraphicsSimpleTextItem(lbl_text)
-            txt.setFont(tick_font)
-            txt.setBrush(QBrush(QColor(_PALETTE["text"])))
-            txt.setPos(px - txt.boundingRect().width() / 2, axis_y + 10)
-            self._scene.addItem(txt)
-
-    def _zoom_empty(self, logical_w, logical_h):
-        rect = QRectF(0, 0, logical_w, logical_h)
-        self._scene.setSceneRect(rect)
-        self.fitInView(rect, Qt.KeepAspectRatio)
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = BridgePlanCanvas()
+    window.resize(1500, 850)
+    window.show()
+    sys.exit(app.exec())

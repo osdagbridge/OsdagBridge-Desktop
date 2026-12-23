@@ -26,7 +26,8 @@ from PySide6.QtWidgets import (
 
 from osdagbridge_desktop.ui.dialogs.tabs.common import apply_field_style
 from osdagbridge_desktop.ui.dialogs.custom_messagebox import CustomMessageBox, MessageBoxType
-from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import CustomLoadCanvas
+from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_diagram_canvas import CustomLoadCanvas
+from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import BridgePlanCanvas
 from osdagbridge_core.bridge_types.plate_girder.ui_fields_additional_input import CUSTOM_LOAD_TAB_SCHEMA
 from osdagbridge_core.core.utils.common import KEY_CARRIAGEWAY_WIDTH, KEY_SPAN
 
@@ -97,14 +98,17 @@ class CustomLoadTab(QWidget):
 
         self.btn_cross_section = QPushButton("Cross-Section")
         self.btn_elevation = QPushButton("Elevation")
+        self.btn_bridge_plan = QPushButton("Bridge Plan")
 
         self.btn_cross_section.setCheckable(True)
         self.btn_elevation.setCheckable(True)
+        self.btn_bridge_plan.setCheckable(True)
         self.btn_cross_section.setChecked(True)
 
         self.view_btn_group = QButtonGroup(self)
         self.view_btn_group.addButton(self.btn_cross_section, 0)
         self.view_btn_group.addButton(self.btn_elevation, 1)
+        self.view_btn_group.addButton(self.btn_bridge_plan, 2)
 
         btn_style = """
             QPushButton {
@@ -124,9 +128,11 @@ class CustomLoadTab(QWidget):
         """
         self.btn_cross_section.setStyleSheet(btn_style)
         self.btn_elevation.setStyleSheet(btn_style)
+        self.btn_bridge_plan.setStyleSheet(btn_style)
 
         toggle_layout.addWidget(self.btn_cross_section)
         toggle_layout.addWidget(self.btn_elevation)
+        toggle_layout.addWidget(self.btn_bridge_plan)
         toggle_layout.addStretch()
 
         diagram_layout.addLayout(toggle_layout)
@@ -138,7 +144,11 @@ class CustomLoadTab(QWidget):
         canvas_container_layout.setSpacing(0)
 
         self.canvas = CustomLoadCanvas()
-        canvas_container_layout.addWidget(self.canvas, 0, 0)
+        self.canvas_stack = QStackedWidget()
+        self.canvas_stack.addWidget(self.canvas)
+        self.bridge_plan_canvas = BridgePlanCanvas()
+        self.canvas_stack.addWidget(self.bridge_plan_canvas)
+        canvas_container_layout.addWidget(self.canvas_stack, 0, 0)
 
         self.zoom_overlay_2d = QWidget()
         self.zoom_overlay_2d.setObjectName("zoomControls")
@@ -647,9 +657,9 @@ class CustomLoadTab(QWidget):
         self.view_btn_group.buttonClicked.connect(self._on_view_toggled)
         self.btn_save_diagram.clicked.connect(self._on_save_diagram)
 
-        self.btn_zoom_in.clicked.connect(self.canvas.zoom_in)
-        self.btn_zoom_out.clicked.connect(self.canvas.zoom_out)
-        self.btn_zoom_reset.clicked.connect(self.canvas.reset_view)
+        self.btn_zoom_in.clicked.connect(self._zoom_in_active_canvas)
+        self.btn_zoom_out.clicked.connect(self._zoom_out_active_canvas)
+        self.btn_zoom_reset.clicked.connect(self._reset_active_canvas)
 
         self._refresh_custom_load_table()
         self._update_visualization()
@@ -746,14 +756,28 @@ class CustomLoadTab(QWidget):
     def _on_view_toggled(self, btn):
         btn_id = self.view_btn_group.id(btn)
         if btn_id == 0:
+            self.canvas_stack.setCurrentIndex(0)
             self.canvas.set_view("cross_section")
         elif btn_id == 1:
+            self.canvas_stack.setCurrentIndex(0)
             self.canvas.set_view("elevation")
+        elif btn_id == 2:
+            self.canvas_stack.setCurrentIndex(1)
+
+    def _zoom_in_active_canvas(self):
+        self.canvas_stack.currentWidget().zoom_in()
+
+    def _zoom_out_active_canvas(self):
+        self.canvas_stack.currentWidget().zoom_out()
+
+    def _reset_active_canvas(self):
+        self.canvas_stack.currentWidget().reset_view()
 
     def _on_save_diagram(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Save Diagram", "load_diagram.png", "Images (*.png)")
+        default_name = "bridge_plan.png" if self.canvas_stack.currentIndex() == 1 else "load_diagram.png"
+        path, _ = QFileDialog.getSaveFileName(self, "Save Diagram", default_name, "Images (*.png)")
         if path:
-            pixmap = self.canvas.grab()
+            pixmap = self.canvas_stack.currentWidget().grab()
             pixmap.save(path, "PNG")
             CustomMessageBox(title="Success", text=f"Saved: {os.path.basename(path)}", buttons=["OK"], dialogType=MessageBoxType.Success).exec()
 
