@@ -679,7 +679,7 @@ class CAD3DWindow(QWidget):
             _log.warning("capture_for_report: display not ready — skipped")
             return {}
 
-        ALL         = ['Girder', 'Deck', 'Cross Bracing', 'Crash Barrier', 'Median', 'Railing']
+        ALL         = ['Girder', 'Deck', 'Footpath', 'Cross Bracing', 'Crash Barrier', 'Median', 'Railing']
         GIRDER_ONLY = ['Girder']
 
         view = self.display.View
