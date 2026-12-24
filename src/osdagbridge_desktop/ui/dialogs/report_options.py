@@ -179,7 +179,9 @@ class ReportOptionsDialog(QDialog):
         form1.addRow("Designer :", self.designer)
 
         self.reviewer = QLineEdit()
-        form1.addRow("Reviewer :", self.reviewer)
+        form1.addRow("Reviewer 1 :", self.reviewer)
+        self.reviewer_2 = QLineEdit()
+        form1.addRow("Reviewer 2 :", self.reviewer_2)
 
         # Use / Save Profile buttons
         profile_layout = QHBoxLayout()
@@ -390,7 +392,8 @@ class ReportOptionsDialog(QDialog):
     _PROFILE_FIELDS = [
         ("ProjectName",       "Project Name"),
         ("Designer",          "Designer"),
-        ("Reviewer",          "Reviewer"),
+        ("Reviewer",          "Reviewer 1"),
+        ("Reviewer2",         "Reviewer 2"),
         ("OrganisationName",  "Organisation / Design Team Name"),
         ("OrganisationLogo",  "Organisation Logo Path"),
     ]
@@ -407,6 +410,7 @@ class ReportOptionsDialog(QDialog):
             "ProjectName":      self.project_name.text().strip(),
             "Designer":         self.designer.text().strip(),
             "Reviewer":         self.reviewer.text().strip(),
+            "Reviewer2":        self.reviewer_2.text().strip(),
             "OrganisationName": self.group_name.text().strip(),
             "OrganisationLogo": self.org_logo.text().strip(),
         }
@@ -513,6 +517,7 @@ class ReportOptionsDialog(QDialog):
         self.project_name.setText(parsed.get("ProjectName", ""))
         self.designer.setText(parsed.get("Designer", ""))
         self.reviewer.setText(parsed.get("Reviewer", ""))
+        self.reviewer_2.setText(parsed.get("Reviewer2", ""))
         self.group_name.setText(parsed.get("OrganisationName", ""))
         self.org_logo.setText(parsed.get("OrganisationLogo", ""))
 
@@ -552,6 +557,7 @@ class ReportOptionsDialog(QDialog):
             project_location='',
             designer=self.designer.text(),
             reviewer=self.reviewer.text(),
+            reviewer_2=self.reviewer_2.text(),
             client=self.client.text(),
             company=self.group_name.text(),
             group_name=self.group_name.text(),
