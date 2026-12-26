@@ -350,7 +350,7 @@ class CustomViewer3d(qtViewer3d):
             hasattr(self, "navcube") and self.navcube
             and getattr(self, "_navcube_sync", None) is not None
         ):
-            QTimer.singleShot(0, self._deferred_show_navcube)
+            QTimer.singleShot(0, self._show_navcube_when_ready)
         if hasattr(self, "_axis_triad") and self._axis_triad:
             at = self._axis_triad
             if getattr(at, "_started", False):
