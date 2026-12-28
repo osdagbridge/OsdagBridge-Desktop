@@ -1,3 +1,4 @@
+import math
 import os
 
 from PySide6.QtCore import Qt, QSize, QTimer
@@ -26,7 +27,8 @@ from PySide6.QtWidgets import (
 
 from osdagbridge_desktop.ui.dialogs.tabs.common import apply_field_style
 from osdagbridge_desktop.ui.dialogs.custom_messagebox import CustomMessageBox, MessageBoxType
-from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import CustomLoadCanvas
+from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_diagram_canvas import CustomLoadCanvas
+from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import BridgePlanCanvas
 from osdagbridge_core.bridge_types.plate_girder.ui_fields_additional_input import CUSTOM_LOAD_TAB_SCHEMA
 from osdagbridge_core.core.utils.common import KEY_CARRIAGEWAY_WIDTH, KEY_SPAN
 
@@ -40,6 +42,8 @@ class CustomLoadTab(QWidget):
         owner.custom_load_items = self.custom_load_items
         self.schema = CUSTOM_LOAD_TAB_SCHEMA
         self._editing_load_data = None
+        self._custom_load_preview = []
+        self._preview_active = False
         self._update_timer = QTimer(self)
         self._update_timer.setSingleShot(True)
         self._update_timer.setInterval(100)
@@ -97,14 +101,17 @@ class CustomLoadTab(QWidget):
 
         self.btn_cross_section = QPushButton("Cross-Section")
         self.btn_elevation = QPushButton("Elevation")
+        self.btn_bridge_plan = QPushButton("Bridge Plan")
 
         self.btn_cross_section.setCheckable(True)
         self.btn_elevation.setCheckable(True)
+        self.btn_bridge_plan.setCheckable(True)
         self.btn_cross_section.setChecked(True)
 
         self.view_btn_group = QButtonGroup(self)
         self.view_btn_group.addButton(self.btn_cross_section, 0)
         self.view_btn_group.addButton(self.btn_elevation, 1)
+        self.view_btn_group.addButton(self.btn_bridge_plan, 2)
 
         btn_style = """
             QPushButton {
@@ -124,9 +131,11 @@ class CustomLoadTab(QWidget):
         """
         self.btn_cross_section.setStyleSheet(btn_style)
         self.btn_elevation.setStyleSheet(btn_style)
+        self.btn_bridge_plan.setStyleSheet(btn_style)
 
         toggle_layout.addWidget(self.btn_cross_section)
         toggle_layout.addWidget(self.btn_elevation)
+        toggle_layout.addWidget(self.btn_bridge_plan)
         toggle_layout.addStretch()
 
         diagram_layout.addLayout(toggle_layout)
@@ -138,7 +147,11 @@ class CustomLoadTab(QWidget):
         canvas_container_layout.setSpacing(0)
 
         self.canvas = CustomLoadCanvas()
-        canvas_container_layout.addWidget(self.canvas, 0, 0)
+        self.canvas_stack = QStackedWidget()
+        self.canvas_stack.addWidget(self.canvas)
+        self.bridge_plan_canvas = BridgePlanCanvas()
+        self.canvas_stack.addWidget(self.bridge_plan_canvas)
+        canvas_container_layout.addWidget(self.canvas_stack, 0, 0)
 
         self.zoom_overlay_2d = QWidget()
         self.zoom_overlay_2d.setObjectName("zoomControls")
@@ -179,8 +192,31 @@ class CustomLoadTab(QWidget):
 
         diagram_layout.addWidget(canvas_container, 1)
 
+        self.plan_detail_controls = QWidget()
+        plan_detail_layout = QHBoxLayout(self.plan_detail_controls)
+        plan_detail_layout.setContentsMargins(10, 0, 10, 0)
+        plan_detail_layout.setSpacing(18)
+
+        checkbox_style = """
+            QCheckBox { font-size: 11px; color: #2a2a2a; spacing: 6px; background: transparent; }
+            QCheckBox::indicator { width: 14px; height: 14px; }
+        """
+        plan_detail_checkboxes = {
+            "girder_lines": QCheckBox("Girder Lines"),
+            "cross_bracing": QCheckBox("Cross Bracing"),
+            "end_diaphragms": QCheckBox("End Diaphragms"),
+            "legend": QCheckBox("Legend"),
+            "x_z_axis": QCheckBox("X–Z Axis"),
+        }
+        for checkbox in plan_detail_checkboxes.values():
+            checkbox.setStyleSheet(checkbox_style)
+            plan_detail_layout.addWidget(checkbox)
+        plan_detail_layout.addStretch()
+        self.plan_detail_controls.hide()
+
         save_diagram_layout = QHBoxLayout()
         save_diagram_layout.setContentsMargins(10, 0, 10, 10)
+        save_diagram_layout.addWidget(self.plan_detail_controls)
         self.btn_save_diagram = QPushButton("Save Diagram")
         self.btn_save_diagram.setStyleSheet("""
             QPushButton {
@@ -644,12 +680,17 @@ class CustomLoadTab(QWidget):
         owner.custom_delete_btn.clicked.connect(self._on_delete_custom_load)
         owner.custom_edit_btn.clicked.connect(self._on_edit_custom_load)
         owner.custom_load_case_combo.currentTextChanged.connect(self._on_load_case_changed)
-        self.view_btn_group.buttonClicked.connect(self._on_view_toggled)
+        self.view_btn_group.idToggled.connect(self._on_view_toggled)
         self.btn_save_diagram.clicked.connect(self._on_save_diagram)
+        for detail, checkbox in plan_detail_checkboxes.items():
+            checkbox.toggled.connect(
+                lambda checked, detail=detail:
+                    self.bridge_plan_canvas.set_detail_visibility(detail, checked)
+            )
 
-        self.btn_zoom_in.clicked.connect(self.canvas.zoom_in)
-        self.btn_zoom_out.clicked.connect(self.canvas.zoom_out)
-        self.btn_zoom_reset.clicked.connect(self.canvas.reset_view)
+        self.btn_zoom_in.clicked.connect(self._zoom_in_active_canvas)
+        self.btn_zoom_out.clicked.connect(self._zoom_out_active_canvas)
+        self.btn_zoom_reset.clicked.connect(self._reset_active_canvas)
 
         self._refresh_custom_load_table()
         self._update_visualization()
@@ -742,18 +783,103 @@ class CustomLoadTab(QWidget):
             pass
 
         self.canvas.set_load_data(load_data, bridge_width, span_length)
+        if self.canvas_stack.currentIndex() == 1:
+            preview = self._build_bridge_plan_preview()
+            if preview is not None:
+                if self._preview_active:
+                    self._custom_load_preview[-1] = preview
+                else:
+                    self._custom_load_preview.append(preview)
+                    self._preview_active = True
+                self._refresh_bridge_plan_canvas()
 
-    def _on_view_toggled(self, btn):
-        btn_id = self.view_btn_group.id(btn)
+    def _build_bridge_plan_preview(self):
+        owner = self.owner
+        load_type = owner.custom_load_type_combo.currentText()
+        magnitude = owner.custom_load_magnitude_input.text().strip()
+        if load_type == "Point":
+            keys = ("point_left", "point_bearing")
+            fields = (
+                owner.custom_point_left_input,
+                owner.custom_point_bearing_input,
+            )
+        elif load_type in ("Line", "Area"):
+            keys = (
+                "line_left_start", "line_left_end",
+                "line_bearing_start", "line_bearing_end",
+            )
+            fields = (
+                owner.custom_line_left_start, owner.custom_line_left_end,
+                owner.custom_line_bearing_start, owner.custom_line_bearing_end,
+            )
+        else:
+            return None
+
+        values = [field.text().strip() for field in fields]
+        try:
+            numbers = [float(value) for value in (magnitude, *values)]
+        except ValueError:
+            return None
+        if not all(map(math.isfinite, numbers)):
+            return None
+
+        return {
+            "load_type": load_type,
+            "magnitude": magnitude,
+            **dict(zip(keys, values)),
+        }
+
+    def _refresh_bridge_plan_canvas(self):
+        items = [
+            item for item in self.custom_load_items
+            if not (self._preview_active and item is self._editing_load_data)
+        ]
+        self.bridge_plan_canvas.set_custom_load_items(
+            items + self._custom_load_preview
+        )
+
+    def _clear_custom_load_preview(self, redraw=True, all_previews=True):
+        self._update_timer.stop()
+        if all_previews:
+            self._custom_load_preview.clear()
+        elif self._preview_active:
+            self._custom_load_preview.pop()
+        self._preview_active = False
+        if redraw:
+            self._refresh_bridge_plan_canvas()
+
+    def hideEvent(self, event):
+        self._clear_custom_load_preview()
+        super().hideEvent(event)
+
+    def _on_view_toggled(self, btn_id, checked):
+        if not checked:
+            return
+        self._clear_custom_load_preview()
         if btn_id == 0:
+            self.canvas_stack.setCurrentIndex(0)
             self.canvas.set_view("cross_section")
         elif btn_id == 1:
+            self.canvas_stack.setCurrentIndex(0)
             self.canvas.set_view("elevation")
+        elif btn_id == 2:
+            self.canvas_stack.setCurrentIndex(1)
+        self.plan_detail_controls.setVisible(btn_id == 2)
+
+    def _zoom_in_active_canvas(self):
+        self.canvas_stack.currentWidget().zoom_in()
+
+    def _zoom_out_active_canvas(self):
+        self.canvas_stack.currentWidget().zoom_out()
+
+    def _reset_active_canvas(self):
+        self.canvas_stack.currentWidget().reset_view()
 
     def _on_save_diagram(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Save Diagram", "load_diagram.png", "Images (*.png)")
+        default_name = "bridge_plan.png" if self.canvas_stack.currentIndex() == 1 else "load_diagram.png"
+        path, _ = QFileDialog.getSaveFileName(self, "Save Diagram", default_name, "Images (*.png)")
         if path:
-            pixmap = self.canvas.grab()
+            pixmap = self.canvas_stack.currentWidget().grab()
             pixmap.save(path, "PNG")
             CustomMessageBox(title="Success", text=f"Saved: {os.path.basename(path)}", buttons=["OK"], dialogType=MessageBoxType.Success).exec()
 
@@ -776,6 +902,7 @@ class CustomLoadTab(QWidget):
 
     def _refresh_custom_load_table(self):
         self.custom_load_table.setRowCount(0)
+        self._refresh_bridge_plan_canvas()
         
         for row_idx, load_data in enumerate(self.custom_load_items):
             self.custom_load_table.insertRow(row_idx)
@@ -894,6 +1021,7 @@ class CustomLoadTab(QWidget):
         else:
             self.custom_load_items.append(load_data)
         
+        self._clear_custom_load_preview(redraw=False, all_previews=False)
         self._clear_inputs()
         self._refresh_custom_load_table()
         
@@ -953,6 +1081,7 @@ class CustomLoadTab(QWidget):
             if 0 <= row_idx < len(self.custom_load_items):
                 if self._editing_load_data == self.custom_load_items[row_idx]:
                     self._editing_load_data = None
+                    self._clear_custom_load_preview(redraw=False, all_previews=False)
                 del self.custom_load_items[row_idx]
 
         self.custom_load_table.clearSelection()
@@ -961,6 +1090,7 @@ class CustomLoadTab(QWidget):
         CustomMessageBox(title="Deleted", text=f"{len(rows_to_delete)} custom load(s) deleted.", buttons=["OK"], dialogType=MessageBoxType.Information).exec()
 
     def _clear_inputs(self):
+        self._preview_active = False
         owner = self.owner
         owner.custom_load_case_combo.setCurrentIndex(0)
         owner.custom_load_case_name_input.clear()
@@ -974,6 +1104,7 @@ class CustomLoadTab(QWidget):
         owner.custom_line_bearing_end.clear()
 
     def reset_defaults(self):
+        self._clear_custom_load_preview(redraw=False)
         self._clear_inputs()
         self.owner.custom_load_case_name_input.setEnabled(False)
         self.custom_load_items.clear()

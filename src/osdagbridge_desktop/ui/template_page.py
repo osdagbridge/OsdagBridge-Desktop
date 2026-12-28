@@ -25,6 +25,7 @@ from osdagbridge_core.utils.logger import bridge_logger
 from osdagbridge_desktop.ui.utils.custom_widgets import ToolBarWidget
 from osdagbridge_desktop.ui.utils.custom_cursors import pointing_hand_cursor
 
+
 class LoggerStdoutRedirector:
     def __init__(self, logger_func, original_stdout=None):
         self.logger_func = logger_func
@@ -462,6 +463,7 @@ class CustomWindow(QWidget):
         """
         if self._additional_inputs_dialog is not None:
             self.cad_comp_widget.update_from_osdag_inputs(self.input_dict)
+            self.publish_custom_load_geometry(cad_state)
 
     def _show_additional_inputs(self, target_tab: str | None = None):
         """
@@ -482,6 +484,7 @@ class CustomWindow(QWidget):
 
         # To Update the Input Dictionary before opening it
         dlg.set_input_dictionary(self.input_dict, initial_defaults=self._ai_initial_defaults)
+        self.publish_custom_load_geometry(dlg.working_input_dict)
 
         # Update Internal 2D CAD State
         # Single Source of Truth = _last_mapped_params dict in BridgeDualCADWidget
@@ -906,6 +909,97 @@ class CustomWindow(QWidget):
                 dialogType=MessageBoxType.Warning
             ).exec()
 
+    def publish_custom_load_geometry(self, input_dict):
+        """Publish bridge geometry in meters for BridgePlanCanvas."""
+
+        footpath = input_dict.get(KEY_FOOTPATH, "None")
+
+        footpath_mode = {
+            "None": "NONE",
+            "Single Side": "SINGLE",
+            "Both Sides": "BOTH",
+        }.get(footpath, "NONE")
+
+        def number(key, default=0.0):
+            value = input_dict.get(key)
+
+            if value in (None, ""):
+                return default
+
+            return float(value)
+
+        median_enabled = str(
+            input_dict.get("geometry.include_median", "No")
+        ).strip().lower() in ("yes", "true", "1")
+
+        geometry = {
+            # Existing geometry
+            "footpath_mode": footpath_mode,
+            "span_length": number(KEY_SPAN),
+            "carriageway_width": number(KEY_CARRIAGEWAY_WIDTH),
+            "top_footpath_width": number(KEY_TS_FOOTPATH_WIDTH),
+            "bottom_footpath_width": number(KEY_TS_FOOTPATH_WIDTH),
+            "number_of_girders": int(
+                number(KEY_TS_NO_OF_GIRDERS, 1)
+            ),
+            "girder_spacing": number(KEY_TS_GIRDER_SPACING),
+
+            # Skew angle
+            "skew_angle": number("geometry.skew_angle"),
+
+            # Median: Yes/No + Additional Inputs
+            "median_enabled": median_enabled,
+            "median_type": input_dict.get(
+                "typical_section.median.type", ""
+            ),
+            "median_width": (
+                number("typical_section.median.width")
+                if median_enabled else 0.0
+            ),
+            "median_height": (
+                number("typical_section.median.height")
+                if median_enabled else 0.0
+            ),
+
+            # Crash barrier: Additional Inputs
+            "crash_barrier_type": input_dict.get(
+                "typical_section.crash_barrier.type", ""
+            ),
+            "crash_barrier_width": number(
+                "typical_section.crash_barrier.width"
+            ),
+            "crash_barrier_height": number(
+                "typical_section.crash_barrier.height"
+            ),
+
+            # Railing: Additional Inputs
+            "railing_type": input_dict.get(
+                "typical_section.railing.type", ""
+            ),
+            "railing_width": number(
+                "typical_section.railing.width"
+            ),
+            "railing_height": number(
+                "typical_section.railing.height"
+            ),
+        }
+
+        required_geometry = (
+            (KEY_SPAN, "span_length"),
+            (KEY_CARRIAGEWAY_WIDTH, "carriageway_width"),
+            (KEY_TS_NO_OF_GIRDERS, "number_of_girders"),
+            (KEY_TS_GIRDER_SPACING, "girder_spacing"),
+        )
+        if any(
+            input_dict.get(input_key) in (None, "")
+            or geometry[geometry_key] <= 0
+            for input_key, geometry_key in required_geometry
+        ):
+            return
+
+        if self._additional_inputs_dialog is not None:
+            self._additional_inputs_dialog.update_bridge_plan_geometry(geometry)
+
     def update_cad_from_inputs(self):
         """
         Collect inputs from InputDock and update 2D-CAD
@@ -926,7 +1020,7 @@ class CustomWindow(QWidget):
 
         # Apply state to CAD UI & Update Cad-State
         self.cad_comp_widget.update_from_osdag_inputs(self.input_dict)
-
+        self.publish_custom_load_geometry(self.input_dict)
     #---------------------------------Docking-Icons-Functionality-START----------------------------------------------
 
     def input_dock_toggle(self):
