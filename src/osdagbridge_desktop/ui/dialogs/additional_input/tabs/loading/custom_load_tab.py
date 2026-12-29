@@ -28,7 +28,7 @@ from osdagbridge_desktop.ui.dialogs.tabs.common import apply_field_style
 from osdagbridge_desktop.ui.dialogs.custom_messagebox import CustomMessageBox, MessageBoxType
 from osdagbridge_desktop.ui.dialogs.additional_input.drawings.custom_load_canvas import CustomLoadCanvas
 from osdagbridge_core.bridge_types.plate_girder.ui_fields_additional_input import CUSTOM_LOAD_TAB_SCHEMA
-from osdagbridge_core.core.utils.common import KEY_CARRIAGEWAY_WIDTH, KEY_SPAN
+from osdagbridge_core.core.utils.common import KEY_CARRIAGEWAY_WIDTH, KEY_CUSTOM_LOADS, KEY_SPAN
 
 
 class CustomLoadTab(QWidget):
@@ -36,6 +36,7 @@ class CustomLoadTab(QWidget):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
+        self.setObjectName(KEY_CUSTOM_LOADS)
         self.custom_load_items = getattr(owner, "custom_load_items", [])
         owner.custom_load_items = self.custom_load_items
         self.schema = CUSTOM_LOAD_TAB_SCHEMA
@@ -896,7 +897,8 @@ class CustomLoadTab(QWidget):
             self._editing_load_data = None
         else:
             self.custom_load_items.append(load_data)
-        
+
+        self._sync_to_input_dict()
         self._clear_inputs()
         self._refresh_custom_load_table()
         
@@ -959,6 +961,7 @@ class CustomLoadTab(QWidget):
                 del self.custom_load_items[row_idx]
 
         self.custom_load_table.clearSelection()
+        self._sync_to_input_dict()
         self._refresh_custom_load_table()
         
         CustomMessageBox(title="Deleted", text=f"{len(rows_to_delete)} custom load(s) deleted.", buttons=["OK"], dialogType=MessageBoxType.Information).exec()
@@ -976,10 +979,23 @@ class CustomLoadTab(QWidget):
         owner.custom_line_bearing_start.clear()
         owner.custom_line_bearing_end.clear()
 
+    def _sync_to_input_dict(self):
+        self.owner.working_input_dict[KEY_CUSTOM_LOADS] = [
+            dict(item) for item in self.custom_load_items
+        ]
+
+    def set_custom_loads(self, items):
+        self.custom_load_items.clear()
+        if isinstance(items, list):
+            self.custom_load_items.extend(dict(item) for item in items)
+        self._editing_load_data = None
+        self._refresh_custom_load_table()
+
     def reset_defaults(self):
         self._clear_inputs()
         self.owner.custom_load_case_name_input.setEnabled(False)
         self.custom_load_items.clear()
+        self._sync_to_input_dict()
         self._refresh_custom_load_table()
         if hasattr(self, '_editing_load_data'):
             self._editing_load_data = None

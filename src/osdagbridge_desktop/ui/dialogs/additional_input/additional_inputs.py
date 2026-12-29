@@ -20,6 +20,7 @@ from osdagbridge_desktop.ui.dialogs.custom_messagebox import CustomMessageBox, M
 from osdagbridge_desktop.ui.utils.custom_widgets import SmartCursorComboBoxView
 from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder.common_ui_builder import UIBuilder
 from osdagbridge_core.bridge_types.plate_girder.ui_fields_additional_input import ADDITIONAL_INPUTS_SCHEMA
+from osdagbridge_desktop.ui.dialogs.additional_input.tabs.loading.custom_load_tab import CustomLoadTab
 from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder._load_combination_widget import LoadCombinationWidget
 from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder.common_ui_builder import AdaptiveWidget
 from osdagbridge_core.bridge_types.plate_girder.defaults import extend_cb_dynamic_keys
@@ -324,6 +325,10 @@ class AdditionalInputs(QDialog):
                 if isinstance(value, list):
                     widget.update(value)
                 widget.blockSignals(False)
+
+            elif isinstance(widget, CustomLoadTab):
+                if isinstance(value, list):
+                    widget.set_custom_loads(value)
         # ── Sync AdaptiveWidgets from working_input_dict ──────────────────────
         from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder.common_ui_builder import AdaptiveWidget
         for adaptive in self.findChildren(AdaptiveWidget):
@@ -590,6 +595,10 @@ class AdditionalInputs(QDialog):
             elif isinstance(widget, LoadCombinationWidget):
                 if isinstance(value, list):
                     widget.update(value)
+
+            elif isinstance(widget, CustomLoadTab):
+                if isinstance(value, list):
+                    widget.set_custom_loads(value)
 
             self.working_input_dict[key] = value
 
